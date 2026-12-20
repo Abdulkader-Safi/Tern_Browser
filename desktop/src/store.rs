@@ -88,6 +88,8 @@ pub struct Store {
     pub blocked: BTreeMap<u64, u32>,
     pub sidebar_width: f32,
     pub sidebar_mode: u8,
+    /// Delete cookies and site storage while Chromium is not running.
+    pub wipe: bool,
     /// The saved file could not be read, and was moved out of the way.
     #[serde(skip)]
     pub set_aside: bool,

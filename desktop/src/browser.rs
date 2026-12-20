@@ -188,7 +188,6 @@ pub struct State {
     insecure_hosts: HashSet<String>,
     /// A dangerous button that was pressed once and waits for a second press.
     armed: String,
-    wipe_on_exit: bool,
     started: std::time::Instant,
 }
 
@@ -585,8 +584,17 @@ impl State {
         self.forget_icons();
         let _ = std::fs::remove_file(self.profile.join("state.damaged.json"));
         // Site storage has no "clear" call, so its folder goes when Tern quits.
-        self.wipe_on_exit = true;
-        self.dirty = true;
+        // Written now, so a crash does not bring it back.
+        self.store.wipe = true;
+        self.save();
+    }
+
+    /// Removes cookies and site storage if that was asked for. Only while Chromium is not running.
+    fn wipe(store: &mut Store, profile: &Path) {
+        if store.wipe || store.settings.get("clear-on-quit") == Some(&1) {
+            let path = profile.join("chromium");
+            store.wipe = path.exists() && std::fs::remove_dir_all(path).is_err();
+        }
     }
 
     fn space_of(&self, id: TabId) -> Option<usize> {
@@ -673,6 +681,8 @@ impl DownloadEntry {
 impl App {
     pub fn new(window: &AppWindow, profile: PathBuf) -> Self {
         let mut store = Store::load(&profile);
+        // Again, because a crash skips what `quit` does.
+        State::wipe(&mut store, &profile);
         State::empty_trash(&mut store, &profile);
         let defaults = settings::prepare(window);
         let downloads = store
@@ -708,7 +718,6 @@ impl App {
             click: (0.0, 0.0, 0, 0),
             insecure_hosts: HashSet::new(),
             armed: String::new(),
-            wipe_on_exit: false,
             started: std::time::Instant::now(),
             store,
         };
@@ -769,22 +778,18 @@ impl App {
 
     /// Saves, closes every page and stops Chromium.
     pub fn quit(&self) {
-        let (live, wipe, profile) = self.with(|_, s| {
+        let (live, profile) = self.with(|_, s| {
             s.save();
             let ids: Vec<_> = s.all_tabs().map(|t| t.id).collect();
             ids.into_iter().for_each(|id| s.put_to_sleep(id));
             s.spaces.iter_mut().for_each(|space| space.context = None);
-            (s.live, s.wipe_on_exit || s.on("clear-on-quit"), s.profile.clone())
+            (s.live, s.profile.clone())
         });
         engine::stop(live);
-        if wipe {
-            let _ = std::fs::remove_dir_all(profile.join("chromium"));
-        }
         self.with(|_, s| {
-            if !s.store.trash.is_empty() {
-                State::empty_trash(&mut s.store, &profile);
-                let _ = s.store.save(&profile);
-            }
+            State::wipe(&mut s.store, &profile);
+            State::empty_trash(&mut s.store, &profile);
+            let _ = s.store.save(&profile);
         });
     }
 

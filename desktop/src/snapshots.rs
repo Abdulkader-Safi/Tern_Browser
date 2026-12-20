@@ -72,6 +72,9 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
             let (key, value) = rest.split_once(' ').expect("set needs a key and a number");
             window.global::<Settings>().invoke_changed(key.into(), value.parse().expect("not a number"));
         }
+        "action" => window.global::<Settings>().invoke_action(rest.into()),
+        // Like a crash: nothing is saved or cleaned up.
+        "crash" => std::process::exit(1),
         "space" => ui.invoke_select_space(numbers[0] as i32),
         "tab" => ui.invoke_select_tab(numbers[0] as i32),
         "welcome" => ui.set_welcome(rest == "on"),

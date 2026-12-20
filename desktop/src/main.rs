@@ -46,6 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
     let profile = store::profile_dir();
     std::fs::create_dir_all(&profile)?;
+    // Two copies would write over each other's tabs. The system lets go of this even after a crash.
+    let lock = std::fs::File::create(profile.join("lock"))?;
+    lock.try_lock().map_err(|_| "Another copy of Tern is using this profile.")?;
     shield::load(&profile);
     let app = browser::App::new(&window, profile.clone());
 
