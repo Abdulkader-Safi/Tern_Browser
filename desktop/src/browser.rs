@@ -41,10 +41,8 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 const READ_PROGRESS: i32 = 1;
-const IS_PLAYING: i32 = 2;
 /// How far down a long page the reader is. Short pages always give 0.
 const PROGRESS_SCRIPT: &str = "(()=>{const d=document.scrollingElement,m=d?d.scrollHeight-innerHeight:0;return m>600&&document.body.textContent.length>4000?d.scrollTop/m:0})()";
-const PLAYING_SCRIPT: &str = "[...document.querySelectorAll('video,audio')].some(m=>!m.paused&&!m.ended)";
 
 struct Tab {
     id: TabId,
@@ -63,6 +61,8 @@ struct Tab {
     /// Trackers, ads, fingerprint scripts, banners.
     blocked: [i32; 4],
     last_used: u64,
+    /// Was asked if it plays something, and goes to sleep unless it says yes.
+    asked: bool,
     zoom: f64,
     view: Arc<View>,
     browser: Option<Browser>,
@@ -399,6 +399,7 @@ impl State {
             upgraded: String::new(),
             blocked: [0; 4],
             last_used: now(),
+            asked: false,
             zoom,
             view: View::new((1.0, 1.0), 1.0),
             browser: None,
@@ -574,31 +575,32 @@ impl State {
         let archive_after = [HOUR, 12 * HOUR, DAY, 7 * DAY, u64::MAX][self.option("archive-after").clamp(0, 4) as usize];
         let sleep_after = [5 * MINUTE, 30 * MINUTE, HOUR, 4 * HOUR][self.option("sleep-after").clamp(0, 3) as usize];
         let memory_saver = self.on("memory-saver");
+        let keep_media = self.on("keep-media");
         let split = self.split;
         let time = now();
-        let mut archived = Vec::new();
+        let busy: Vec<_> = self.all_tabs().map(|t| t.id).collect::<Vec<_>>().into_iter().filter(|id| self.is_downloading(*id)).collect();
+        let (mut archived, mut asleep) = (Vec::new(), Vec::new());
         for space in &mut self.spaces {
-            let keep = |t: &Tab| t.id == space.active || Some(t.id) == split || t.shown;
-            let idle = |t: &Tab| time.saturating_sub(t.last_used);
-            for tab in space.tabs.iter().filter(|t| !keep(t)) {
-                if let Some(browser) = &tab.browser {
-                    // The answer decides. A tab playing sound stays open.
-                    if memory_saver && idle(tab) > sleep_after {
-                        engine::evaluate(tab.id, browser, IS_PLAYING, PLAYING_SCRIPT);
-                    }
-                } else if idle(tab) > archive_after {
-                    archived.push(tab.id);
+            for tab in &mut space.tabs {
+                let idle = time.saturating_sub(tab.last_used);
+                let used = tab.id == space.active || Some(tab.id) == split || tab.shown || busy.contains(&tab.id);
+                let archive = idle > archive_after;
+                if used || !(archive || memory_saver && idle > sleep_after && tab.browser.is_some()) {
+                    tab.asked = false;
+                } else if let Some(browser) = tab.browser.as_ref().filter(|_| keep_media && !tab.asked) {
+                    // If it is, `Event::Playing` makes it used again before the next round.
+                    engine::ask_if_playing(browser);
+                    tab.asked = true;
+                } else {
+                    if archive { &mut archived } else { &mut asleep }.push(tab.id);
                 }
             }
-            space.tabs.retain(|t| {
-                if !archived.contains(&t.id) {
-                    return true;
-                }
-                if t.kind == PageKind::Web {
-                    self.store.archive.push(Page { url: t.url.clone(), title: t.title.clone(), time, ..Default::default() });
-                }
-                false
-            });
+        }
+        archived.iter().chain(&asleep).for_each(|id| self.put_to_sleep(*id));
+        for space in &mut self.spaces {
+            for tab in space.tabs.extract_if(.., |t| archived.contains(&t.id)).filter(|t| t.kind == PageKind::Web) {
+                self.store.archive.push(Page { url: tab.url, title: tab.title, time, ..Default::default() });
+            }
         }
         self.dirty |= !archived.is_empty();
         self.store.archive.retain(|p| time.saturating_sub(p.time) < 30 * DAY);
@@ -2457,16 +2459,9 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 s.dirty = true;
             }
         }
-        Event::Evaluated { tab: id, id: IS_PLAYING, value } => {
-            if s.panes.contains(&id) {
-                return;
-            }
-            if value.as_bool() == Some(true) {
-                if let Some(tab) = s.tab(id) {
-                    tab.last_used = now();
-                }
-            } else {
-                s.put_to_sleep(id);
+        Event::Playing(id) => {
+            if let Some(tab) = s.tab(id) {
+                (tab.last_used, tab.asked) = (now(), false);
             }
         }
         Event::Evaluated { .. } => {}

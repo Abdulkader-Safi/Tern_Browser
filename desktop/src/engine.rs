@@ -57,6 +57,8 @@ pub enum Event {
     Ask { tab: TabId, origin: String, what: Vec<&'static str>, request: u64 },
     /// A server or proxy wants a user name and password. Dropping the callback says no.
     SignIn { tab: TabId, site: String, encrypted: bool, proxy: bool, answer: AuthCallback },
+    /// The page plays sound or video. Comes after `ask_if_playing`.
+    Playing(TabId),
     Menu(Menu),
     Fullscreen(TabId, bool),
 }
@@ -404,6 +406,19 @@ pub fn evaluate(tab: TabId, browser: &Browser, id: i32, script: &str) {
     }
 }
 
+/// What a page prints to its console when it is playing. Only `DisplayEvents` sees it.
+const PLAYING: &str = "tern:playing";
+
+/// Asks every frame, because most players are embedded from another site.
+pub fn ask_if_playing(browser: &Browser) {
+    let script = format!("if([...document.querySelectorAll('video,audio')].some(m=>!m.paused&&!m.ended))console.log('{PLAYING}')");
+    let mut frames = CefStringList::new();
+    browser.frame_identifiers(Some(&mut frames));
+    for frame in frames.into_iter().filter_map(|id| browser.frame_by_identifier(Some(&id.as_str().into()))) {
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    }
+}
+
 /// Call when a tab's browser goes away.
 pub fn forget(tab: TabId) {
     OBSERVERS.with_borrow_mut(|all| all.remove(&tab));
@@ -563,6 +578,14 @@ wrap_display_handler! {
                 set_page(self.tab, &text(url));
                 send(Event::Url(self.tab, text(url)));
             }
+        }
+
+        fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, message: Option<&CefString>, _source: Option<&CefString>, _line: c_int) -> c_int {
+            let playing = text(message) == PLAYING;
+            if playing {
+                send(Event::Playing(self.tab));
+            }
+            playing as _
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
