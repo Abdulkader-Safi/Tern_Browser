@@ -1,46 +1,69 @@
 slint::include_modules!();
 
+mod browser;
+mod engine;
+#[cfg(target_os = "macos")]
+mod mac;
+mod search;
+mod settings;
+mod shield;
 mod snapshots;
+mod store;
 
-fn main() -> Result<(), slint::PlatformError> {
+use slint::winit_030::winit::window::WindowAttributes;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = cef::args::Args::new();
+    #[cfg(target_os = "macos")]
+    let _library = {
+        let exe = std::env::current_exe()?;
+        if !exe.parent().is_some_and(|dir| dir.join("../Frameworks").is_dir()) {
+            return Err("Chromium needs an app bundle on macOS. Run ./run-mac.sh instead of cargo run.".into());
+        }
+        let library = cef::library_loader::LibraryLoader::new(&exe, false);
+        if !library.load() {
+            return Err("cannot load Chromium".into());
+        }
+        library
+    };
+    cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
+    // On Windows and Linux the same program also runs as Chromium's child processes.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let code = cef::execute_process(Some(args.as_main_args()), None::<&mut cef::App>, std::ptr::null_mut());
+        if code >= 0 {
+            std::process::exit(code);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    mac::create_application();
+
+    slint::BackendSelector::new().with_winit_window_attributes_hook(window_style).select()?;
     let window = AppWindow::new()?;
-    let settings = window.global::<Settings>();
-    let weak = window.as_weak();
-    settings.on_changed(move |key, index| set_setting(&weak.unwrap(), &key, index));
-    settings.on_matches(|page, query| page_matches(&page, &query));
+    let profile = store::profile_dir();
+    std::fs::create_dir_all(&profile)?;
+    shield::load(&profile);
+    let app = browser::App::new(&window, profile.clone());
+
+    let sink = app.clone();
+    engine::start(&profile, &args, std::rc::Rc::new(move |event| sink.handle(event)))?;
+    app.engine_started();
     if let Some(dir) = std::env::var_os("TERN_SNAPSHOTS") {
         snapshots::run(&window, dir.into());
     }
-    window.run()
+    let result = window.run();
+    app.quit();
+    Ok(result?)
 }
 
-/// Settings search looks at tab names, intros, and every option's title and description.
-fn page_matches(page: &SettingPage, query: &str) -> bool {
-    use slint::Model;
-    let query = query.to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&query);
-    has(&page.name)
-        || has(&page.intro)
-        || page.sections.iter().any(|s| s.rows.iter().any(|r| has(&r.title) || has(&r.desc)))
+/// Lets the sidebar run up to the top edge, behind the window buttons.
+#[cfg(target_os = "macos")]
+fn window_style(attributes: WindowAttributes) -> WindowAttributes {
+    use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+    attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
 
-/// Stores `index` on every settings row that uses `key`.
-fn set_setting(window: &AppWindow, key: &str, index: i32) {
-    use slint::Model;
-    for page in window.global::<Settings>().get_pages().iter() {
-        for section in page.sections.iter() {
-            for (i, mut row) in section.rows.iter().enumerate() {
-                if row.key == key {
-                    row.index = index;
-                    section.rows.set_row_data(i, row);
-                }
-            }
-        }
-    }
-    let theme = window.global::<Theme>();
-    match key {
-        "theme" => theme.set_mode(index),
-        "accent" => theme.set_accent(index),
-        _ => {}
-    }
+#[cfg(not(target_os = "macos"))]
+fn window_style(attributes: WindowAttributes) -> WindowAttributes {
+    attributes
 }

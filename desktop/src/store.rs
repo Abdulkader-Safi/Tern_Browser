@@ -1,0 +1,172 @@
+//! Everything Tern remembers, in one JSON file inside the profile folder.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const HISTORY_LIMIT: usize = 5000;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Page {
+    pub url: String,
+    pub title: String,
+    /// Seconds since 1970.
+    pub time: u64,
+    /// How far down the page was read, from 0 to 1.
+    #[serde(default)]
+    pub progress: f32,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SavedSpace {
+    pub tabs: Vec<Page>,
+    pub active: usize,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SavedDownload {
+    pub name: String,
+    pub path: PathBuf,
+    pub status: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    pub welcomed: bool,
+    pub settings: BTreeMap<String, i32>,
+    pub spaces: Vec<SavedSpace>,
+    pub space: usize,
+    /// Oldest first.
+    pub history: Vec<Page>,
+    pub bookmarks: Vec<Page>,
+    pub archive: Vec<Page>,
+    pub downloads: Vec<SavedDownload>,
+    pub paused_hosts: BTreeSet<String>,
+    /// Requests blocked per day, counted in days since 1970.
+    pub blocked: BTreeMap<u64, u32>,
+    pub sidebar_width: f32,
+    pub sidebar_mode: u8,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn profile_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("TERN_PROFILE") {
+        return dir.into();
+    }
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
+    };
+    base.unwrap_or_default().join("Tern")
+}
+
+impl Store {
+    pub fn load(profile: &Path) -> Self {
+        let path = profile.join("state.json");
+        let Ok(text) = std::fs::read(&path) else { return Self::default() };
+        serde_json::from_slice(&text).unwrap_or_else(|e| {
+            // Keep the damaged file so nothing is lost when we write a new one.
+            eprintln!("state.json is damaged ({e}), starting fresh");
+            let _ = std::fs::rename(&path, profile.join("state.damaged.json"));
+            Self::default()
+        })
+    }
+
+    pub fn save(&self, profile: &Path) -> std::io::Result<()> {
+        let temp = profile.join("state.json.new");
+        std::fs::write(&temp, serde_json::to_vec(self)?)?;
+        std::fs::rename(temp, profile.join("state.json"))
+    }
+
+    pub fn visit(&mut self, url: &str, title: &str) {
+        let progress = match self.history.iter().position(|p| p.url == url) {
+            Some(i) => self.history.remove(i).progress,
+            None => 0.0,
+        };
+        self.history.push(Page { url: url.into(), title: title.into(), time: now(), progress });
+        if self.history.len() > HISTORY_LIMIT {
+            self.history.remove(0);
+        }
+    }
+
+    pub fn count_blocked(&mut self) {
+        let today = now() / 86400;
+        *self.blocked.entry(today).or_default() += 1;
+        self.blocked.retain(|day, _| day + 7 > today);
+    }
+}
+
+/// Browsers on this computer whose bookmarks Tern can read.
+pub fn installed_browsers() -> Vec<(&'static str, PathBuf)> {
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return vec![] };
+    let (base, all): (_, [(&str, &str); 4]) = if cfg!(target_os = "macos") {
+        ("Library/Application Support", [("Chrome", "Google/Chrome"), ("Edge", "Microsoft Edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "Vivaldi")])
+    } else if cfg!(windows) {
+        ("AppData/Local", [("Chrome", "Google/Chrome/User Data"), ("Edge", "Microsoft/Edge/User Data"), ("Brave", "BraveSoftware/Brave-Browser/User Data"), ("Vivaldi", "Vivaldi/User Data")])
+    } else {
+        (".config", [("Chrome", "google-chrome"), ("Edge", "microsoft-edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "vivaldi")])
+    };
+    // "Default", "Profile 3" and so on. The one used last has the newest file.
+    let newest = |dir: PathBuf| {
+        let profiles = std::fs::read_dir(dir).ok()?.flatten();
+        let used = profiles.filter(|p| p.file_name() != "Guest Profile").map(|p| p.path().join("Bookmarks"));
+        used.filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path))).max().map(|(_, path)| path)
+    };
+    all.iter().filter_map(|(name, dir)| Some((*name, newest(home.join(base).join(dir))?))).collect()
+}
+
+/// Reads bookmarks from a Chromium browser's `Bookmarks` file.
+pub fn read_bookmarks(json: &str) -> Option<Vec<Page>> {
+    fn walk(node: &serde_json::Value, out: &mut Vec<Page>) {
+        let text = |key| node.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let url = text("url");
+        if url.starts_with("http") {
+            out.push(Page { url, title: text("name"), time: now(), progress: 0.0 });
+        }
+        node.get("children").and_then(|c| c.as_array()).into_iter().flatten().for_each(|c| walk(c, out));
+    }
+    let root: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut out = Vec::new();
+    root.get("roots")?.as_object()?.values().for_each(|r| walk(r, &mut out));
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_visits_and_survives_a_damaged_file() {
+        let dir = std::env::temp_dir().join(format!("tern-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::default();
+        for url in ["https://a/", "https://b/", "https://a/"] {
+            store.visit(url, "title");
+        }
+        assert_eq!(store.history.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["https://b/", "https://a/"]);
+        store.save(&dir).unwrap();
+        assert_eq!(Store::load(&dir).history.len(), 2);
+        std::fs::write(dir.join("state.json"), "{oops").unwrap();
+        assert!(Store::load(&dir).history.is_empty());
+        assert!(dir.join("state.damaged.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_chromium_bookmarks() {
+        let json = r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a/"},{"name":"F","children":[{"name":"B","url":"https://b/"},{"name":"J","url":"javascript:1"}]}]}}}"#;
+        let found = read_bookmarks(json).unwrap();
+        assert_eq!(found.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    }
+}
