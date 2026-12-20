@@ -41,6 +41,8 @@ struct Lists {
     trackers: Engine,
     ads: Engine,
     banners: Engine,
+    /// Classes and ids that the two lists before hide on every site.
+    everywhere: [Vec<String>; 2],
 }
 
 pub static CONFIG: RwLock<Option<Config>> = RwLock::new(None);
@@ -102,8 +104,15 @@ pub fn download(url: &str, to: PathBuf) {
     }
 }
 
+/// `url_cosmetic_resources` leaves these out, because it expects to be told the page's classes.
+fn hidden_everywhere(list: &str) -> Vec<String> {
+    let rules = list.lines().filter_map(|l| l.strip_prefix("##"));
+    rules.filter(|r| r.starts_with(['.', '#'])).map(String::from).collect()
+}
+
 fn install([trackers, ads, banners]: [String; 3]) {
     let lists = Lists {
+        everywhere: [hidden_everywhere(&ads), hidden_everywhere(&banners)],
         trackers: Engine::new_with_list_text(trackers),
         ads: Engine::new_with_list_text(ads),
         banners: Engine::new_with_list_text(banners),
@@ -159,21 +168,25 @@ pub fn hiding_script(page: &str) -> Option<String> {
     }
     let lists = LISTS.read().unwrap();
     let lists = lists.as_ref()?;
-    let mut css = String::new();
-    for (on, engine) in [(config.ads, &lists.ads), (config.banners, &lists.banners)] {
+    let [ads, banners] = &lists.everywhere;
+    let mut hide: Vec<String> = Vec::new();
+    for (on, engine, everywhere) in [(config.ads, &lists.ads, ads), (config.banners, &lists.banners, banners)] {
         if on {
-            // One rule each, so a selector Chromium cannot parse does not void the rest.
-            for selector in engine.url_cosmetic_resources(page).hide_selectors {
-                css.push_str(&selector);
-                css.push_str("{display:none!important}\n");
+            let here = engine.url_cosmetic_resources(page);
+            if !here.generichide {
+                // ponytail: all 28,000 go to every page, about half a megabyte. Ask the page for
+                // its classes and use `hidden_class_id_selectors` if that ever shows.
+                hide.extend(everywhere.iter().filter(|rule| !here.exceptions.contains(*rule)).cloned());
             }
+            hide.extend(here.hide_selectors);
         }
     }
-    if css.is_empty() {
+    if hide.is_empty() {
         return None;
     }
-    let css = serde_json::to_string(&css).ok()?;
-    Some(format!("(()=>{{const s=new CSSStyleSheet();s.replaceSync({css});document.adoptedStyleSheets.push(s)}})()"))
+    let hide = serde_json::to_string(&hide.join("\n")).ok()?;
+    // One rule each, so a selector Chromium cannot parse does not void the rest.
+    Some(format!("(()=>{{const s=new CSSStyleSheet();s.replaceSync({hide}.replaceAll('\\n','{{display:none!important}}\\n')+'{{display:none!important}}');document.adoptedStyleSheets.push(s)}})()"))
 }
 
 /// The address to load instead of `url`: encrypted, and without tracking codes.
@@ -231,7 +244,7 @@ mod tests {
     // One test, because the lists and settings are shared by the whole process.
     #[test]
     fn blocks_and_cleans() {
-        install([STARTER_TRACKERS.into(), STARTER_ADS.into(), format!("{STARTER_BANNERS}example.com###cookie-wall\n")]);
+        install([STARTER_TRACKERS.into(), STARTER_ADS.into(), format!("{STARTER_BANNERS}example.com###cookie-wall\n##.cookie-notice\n##.modal\nexample.com#@#.modal\n@@||quiet.com^$generichide\n")]);
         let set = |change: fn(&mut Config)| {
             let mut config = Config { ads: true, fingerprint: true, banners: true, strip_tracking: true, https_only: true, ..Default::default() };
             change(&mut config);
@@ -257,7 +270,10 @@ mod tests {
         assert_eq!(check(page, "https://m.fpjs.io/x", "xhr", "GET"), Some(Kind::Fingerprint));
         assert_eq!(check(page, "https://notfpjs.io/x", "xhr", "GET"), None);
         assert_eq!(check(page, "https://cdn.other.net/app.js", "script", "GET"), None);
-        assert!(hiding_script(page).unwrap().contains("#cookie-wall"));
+        let script = hiding_script(page).unwrap();
+        assert!(script.contains("#cookie-wall") && script.contains(".cookie-notice") && !script.contains(".modal"));
+        assert!(hiding_script("https://other.com/").unwrap().contains(".modal"));
+        assert_eq!(hiding_script("https://quiet.com/"), None);
 
         assert_eq!(clean("http://example.com/a?utm_source=x&id=7&fbclid=1").as_deref(), Some("https://example.com/a?id=7"));
         assert_eq!(clean("https://example.com/?utm_source=x").as_deref(), Some("https://example.com/"));
