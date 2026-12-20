@@ -18,3 +18,7 @@ Concept: https://app.notion.com/p/43bc87b26b978138af02cc86b6104cd9
 
     cd desktop
     cargo run
+
+## License
+
+Tern is free software under the GNU General Public License, version 3. See [LICENSE](LICENSE).
