@@ -267,6 +267,20 @@ wrap_request_context_handler! {
         fn on_request_context_initialized(&self, _context: Option<&mut RequestContext>) {
             send(Event::ContextReady(self.space));
         }
+
+        // Service workers have no tab, so `Requests` never sees what they load.
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            initiator: Option<&CefString>,
+            _disable_default: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            browser.is_none().then(|| Resources::new(0, text(initiator)))
+        }
     }
 }
 
@@ -340,7 +354,7 @@ fn new_client(tab: TabId, view: Arc<View>) -> Client {
         DisplayEvents::new(tab),
         FindEvents::new(tab),
         LifeEvents::new(tab, view),
-        Requests::new(tab, Resources::new(tab)),
+        Requests::new(tab, Resources::new(tab, String::new())),
         DownloadEvents::new(),
         Permissions::new(tab),
         Menus::new(tab),
@@ -713,6 +727,8 @@ fn resource_name(kind: ResourceType) -> &'static str {
 wrap_resource_request_handler! {
     struct Resources {
         tab: TabId,
+        // The site a service worker belongs to. Empty for a tab.
+        worker: String,
     }
 
     impl ResourceRequestHandler {
@@ -736,9 +752,12 @@ wrap_resource_request_handler! {
                     }
                 }
                 set_page(self.tab, &url);
-            } else if let Some(kind) = shield::check(&page_of(self.tab), &url, resource_name(request.resource_type()), &method) {
-                send(Event::Blocked(self.tab, kind));
-                return ReturnValue::CANCEL;
+            } else {
+                let page = if self.worker.is_empty() { page_of(self.tab) } else { self.worker.clone() };
+                if let Some(kind) = shield::check(&page, &url, resource_name(request.resource_type()), &method) {
+                    send(Event::Blocked(self.tab, kind));
+                    return ReturnValue::CANCEL;
+                }
             }
             if shield::CONFIG.read().unwrap().as_ref().is_some_and(|c| c.gpc) {
                 request.set_header_by_name(Some(&"Sec-GPC".into()), Some(&"1".into()), 1);
