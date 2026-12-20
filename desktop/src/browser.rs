@@ -487,6 +487,10 @@ impl State {
             };
             space.active = next.map_or(0, |t| t.id);
         }
+        // The other half of a split view moved over to this side.
+        if self.split == Some(space.active) {
+            self.split = None;
+        }
         if space.tabs.is_empty() {
             let tab = self.new_tab(PageKind::Start, "", "New tab");
             let id = self.add(tab, false);
@@ -1051,7 +1055,13 @@ impl App {
         let panes = [s.active(), s.split.unwrap_or(0)];
         for (pane, id) in panes.into_iter().enumerate() {
             if s.panes[pane] != id {
-                if pane == 0 { ui.set_left(Frame::default()) } else { ui.set_right(Frame::default()) }
+                if pane == 0 {
+                    ui.set_left(Frame::default());
+                    // What was just opened or chosen is what the toolbar and keys are about.
+                    ui.set_focused_pane(0);
+                } else {
+                    ui.set_right(Frame::default());
+                }
                 show_start_page(&window, s);
                 if s.tab(id).is_some_and(|t| t.kind == PageKind::History) {
                     show_history(&window, s);
