@@ -93,6 +93,8 @@ struct DownloadEntry {
 struct Pending {
     request: u64,
     tab: TabId,
+    site: String,
+    wants: String,
 }
 
 pub struct State {
@@ -119,7 +121,12 @@ pub struct State {
     find_text: String,
     actions: Vec<Action>,
     downloads: Vec<DownloadEntry>,
+    /// Oldest first, so the one on screen never changes under the pointer.
     questions: Vec<Pending>,
+    /// When the question on screen appeared.
+    asked: std::time::Instant,
+    /// The tab that fills the screen, or 0.
+    fullscreen: TabId,
     menu: Vec<i32>,
     click: (f32, f32, u64, i32),
     insecure_hosts: HashSet<String>,
@@ -500,6 +507,8 @@ impl App {
             actions: Vec::new(),
             downloads,
             questions: Vec::new(),
+            asked: std::time::Instant::now(),
+            fullscreen: 0,
             menu: Vec::new(),
             click: (0.0, 0.0, 0, 0),
             insecure_hosts: HashSet::new(),
@@ -596,6 +605,11 @@ impl App {
                 };
                 let script = format!("if ({y} < 0 || {y} > innerHeight - 40) scrollBy({{top: {y} - innerHeight / 3, behavior: 'instant'}})");
                 return self.with_page(|b| engine::evaluate(tab, b, 0, &script));
+            }
+            Event::Fullscreen(tab, true) => {
+                if let Some(host) = self.with(|_, s| if s.panes.contains(&tab) { s.tab(tab).map(|t| shield::host_of(&t.url)) } else { None }) {
+                    self.notice(&format!("{host} is full screen. Press Esc to leave."));
+                }
             }
             Event::Cursor(cursor) => return self.window.unwrap().global::<Ui>().set_cursor(cursor),
             _ => {}
@@ -743,9 +757,23 @@ impl App {
         });
         update(ui.get_downloads(), downloads.collect(), |m| ui.set_downloads(m));
 
-        let question = s.questions.iter().any(|q| q.tab == current);
-        if ui.get_question().open && !question {
-            ui.set_question(Question::default());
+        let question = s.questions.iter().find(|q| q.tab == current).map_or(Question::default(), |q| Question {
+            open: true,
+            id: q.request as i32,
+            site: q.site.as_str().into(),
+            wants: q.wants.as_str().into(),
+        });
+        if ui.get_question() != question {
+            s.asked = std::time::Instant::now();
+            ui.set_question(question);
+        }
+        if s.fullscreen != 0 && !panes.contains(&s.fullscreen) {
+            let left = std::mem::take(&mut s.fullscreen);
+            if let Some(browser) = s.tab(left).and_then(|t| t.browser.clone()) {
+                engine::with_host(&browser, |host| host.exit_fullscreen(1));
+            }
+            ui.set_fullscreen(false);
+            window.window().set_fullscreen(false);
         }
     }
 
@@ -844,9 +872,13 @@ impl App {
             engine::choose_menu_item(s.menu.get(i as usize).copied());
             w.global::<Ui>().set_page_menu(PageMenu::default());
         }));
-        on!(on_answer, |app, allow| app.change(|_, s| {
-            if !s.questions.is_empty() {
-                engine::answer(s.questions.remove(0).request, allow);
+        on!(on_answer, |app, id, allow| app.change(|_, s| {
+            // A click meant for the page, or for the question before, must not say yes.
+            if allow && s.asked.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+            if let Some(i) = s.questions.iter().position(|q| q.request as i32 == id) {
+                engine::answer(s.questions.remove(i).request, allow);
             }
         }));
 
@@ -1070,7 +1102,7 @@ impl App {
     fn notice(&self, text: &str) {
         self.window.unwrap().global::<Ui>().set_notice(text.into());
         let (window, text) = (self.window.clone(), SharedString::from(text));
-        Timer::single_shot(Duration::from_secs(3), move || {
+        Timer::single_shot(Duration::from_secs(5), move || {
             if let Some(w) = window.upgrade()
                 && w.global::<Ui>().get_notice() == text
             {
@@ -1374,12 +1406,19 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             if url.starts_with("chrome-error:") || !tab.error.is_empty() && url == tab.url {
                 return;
             }
-            if shield::host_of(&url) != shield::host_of(&tab.url) {
+            let moved = shield::host_of(&url) != shield::host_of(&tab.url);
+            if moved {
                 tab.icon = None;
             }
             tab.error.clear();
             tab.url = url;
             s.dirty = true;
+            if moved {
+                // The site that asked is gone.
+                for q in s.questions.extract_if(.., |q| q.tab == id) {
+                    engine::answer(q.request, false);
+                }
+            }
         }
         Event::Title(id, title) => {
             let Some(tab) = s.tab(id).filter(|t| t.error.is_empty()) else { return };
@@ -1409,10 +1448,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             let Some(tab) = s.tab(id) else { return };
             let host = shield::host_of(&url);
             // The encrypted address sends people back to the plain one, so upgrading never ends.
-            let downgraded = https_only && reason == "ERR_TOO_MANY_REDIRECTS";
+            let downgraded = reason == "NOT_ENCRYPTED" || (https_only && reason == "ERR_TOO_MANY_REDIRECTS");
             tab.insecure = downgraded || (https_only && url.starts_with("https://") && (reason.contains("SSL") || reason.contains("CERT") || reason.contains("CONNECTION")));
             tab.error = match reason.as_str() {
-                _ if downgraded => format!("{host} has no encrypted version. Anyone on your network could read or change this page."),
+                _ if downgraded => format!("{host} is not offering an encrypted page here. Anyone on your network could read or change this page."),
                 "ERR_NAME_NOT_RESOLVED" => format!("There is no site called {host}. Check the address for typos."),
                 "ERR_INTERNET_DISCONNECTED" => "This computer is not connected to the internet.".into(),
                 "ERR_CONNECTION_TIMED_OUT" | "ERR_TIMED_OUT" => format!("{host} took too long to answer."),
@@ -1502,10 +1541,15 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             } else if choices.iter().all(|c| *c == 1) {
                 engine::answer(request, true);
             } else {
-                s.questions.insert(0, Pending { request, tab });
-                ui.set_question(Question { open: true, site: shield::host_of(&origin).into(), wants: what.join(" and ").into() });
+                s.questions.push(Pending { request, tab, site: shield::host_of(&origin), wants: what.join(" and ") });
+                // A full screen page could draw its own version of the question.
+                let full = s.fullscreen == tab;
+                if let Some(browser) = s.tab(tab).filter(|_| full).and_then(|t| t.browser.clone()) {
+                    engine::with_host(&browser, |host| host.exit_fullscreen(1));
+                }
             }
         }
+        Event::AskGone(request) => s.questions.retain(|q| q.request != request),
         Event::Menu { tab, x, y, items } => {
             let Some(pane) = s.panes.iter().position(|&t| t == tab).filter(|_| !items.is_empty()) else { return engine::choose_menu_item(None) };
             let (left, top) = page_origin(w, pane, s.sizes);
@@ -1514,7 +1558,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             ui.set_page_menu(PageMenu { open: true, x: left + x, y: top + y, items: model(labels) });
         }
         Event::Fullscreen(tab, on) => {
-            if s.panes.contains(&tab) {
+            if if on { s.panes.contains(&tab) } else { s.fullscreen == tab } {
+                s.fullscreen = if on { tab } else { 0 };
                 ui.set_fullscreen(on);
                 w.window().set_fullscreen(on);
             }

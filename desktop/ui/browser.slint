@@ -26,7 +26,7 @@ export struct Tab {
 }
 
 export struct PageMenu { open: bool, x: length, y: length, items: [string] }
-export struct Question { open: bool, site: string, wants: string }
+export struct Question { open: bool, id: int, site: string, wants: string }
 
 export struct Space { name: string, tint: color }
 export struct Site { name: string, url: string, letter: string, tint: color, picture: image }
@@ -140,7 +140,7 @@ export global Browser {
     callback open-archive();
     callback sidebar-changed();
     callback choose-page-menu(index: int);
-    callback answer(allow: bool);
+    callback answer(id: int, allow: bool);
 
     callback command(name: string);
     callback drag-window();

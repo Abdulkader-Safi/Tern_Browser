@@ -1,5 +1,9 @@
 slint::include_modules!();
 
+// The page processes would run without Chromium's sandbox.
+#[cfg(windows)]
+compile_error!("Tern does not support Windows yet: CEF's sandbox needs its bootstrap program there");
+
 mod browser;
 mod engine;
 #[cfg(target_os = "macos")]

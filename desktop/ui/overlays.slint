@@ -494,8 +494,8 @@ export component QuestionPanel inherits Panel {
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button { text: "Block"; clicked => { Browser.answer(false); } }
-            Button { text: "Allow"; kind: ButtonKind.primary; clicked => { Browser.answer(true); } }
+            Button { text: "Block"; clicked => { Browser.answer(Browser.question.id, false); } }
+            Button { text: "Allow"; kind: ButtonKind.primary; clicked => { Browser.answer(Browser.question.id, true); } }
         }
     }
 }

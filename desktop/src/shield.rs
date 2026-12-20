@@ -197,9 +197,18 @@ pub fn clean(url: &str) -> Option<String> {
 pub fn is_local(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || !d.contains('.'),
-        Some(_) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
         None => true,
     }
+}
+
+/// True for a page that would load unencrypted and cannot be upgraded. The person has to agree first.
+pub fn needs_warning(url: &str, method: &str) -> bool {
+    let config = CONFIG.read().unwrap();
+    let (Some(config), Ok(parsed)) = (config.as_ref(), Url::parse(url)) else { return false };
+    let upgradable = parsed.port().is_none() && method == "GET";
+    config.https_only && parsed.scheme() == "http" && !upgradable && !is_local(&parsed) && !config.insecure_hosts.contains(&host_of(url))
 }
 
 #[cfg(test)]
@@ -224,6 +233,18 @@ mod tests {
             *CONFIG.write().unwrap() = Some(config);
         };
         let page = "https://example.com/";
+        set(|_| {});
+        for url in ["http://a.com:8080/", "http://8.8.8.8:81/"] {
+            assert!(needs_warning(url, "GET"), "{url}");
+        }
+        assert!(needs_warning("http://a.com/", "POST"));
+        for url in ["http://a.com/", "https://a.com:8080/", "http://localhost:3000/", "http://192.168.1.1:8080/", "http://[::1]:80/", "http://127.0.0.1:1/"] {
+            assert!(!needs_warning(url, "GET"), "{url}");
+        }
+        assert_eq!(clean("http://8.8.8.8/").as_deref(), Some("https://8.8.8.8/"));
+        assert_eq!(clean("http://192.168.1.1/"), None);
+        set(|c| _ = c.insecure_hosts.insert("a.com".into()));
+        assert!(!needs_warning("http://a.com:8080/", "GET"));
         set(|_| {});
         assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), Some(Kind::Tracker));
         assert_eq!(check(page, "https://securepubads.g.doubleclick.net/tag.js", "script", "GET"), Some(Kind::Ad));

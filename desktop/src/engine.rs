@@ -33,6 +33,8 @@ pub enum Event {
     Url(TabId, String),
     Title(TabId, String),
     Icon(TabId, Pixels),
+    /// Chromium took this question back.
+    AskGone(u64),
     /// Icons of pinned sites, by host.
     PinnedIcons(Vec<(String, Pixels)>),
     /// Where the selected match is, from the top of the visible part of the page.
@@ -75,7 +77,8 @@ pub struct DownloadTarget {
 
 enum Answer {
     Media(MediaAccessCallback, u32),
-    Prompt(PermissionPromptCallback),
+    /// With Chromium's own number for the prompt.
+    Prompt(PermissionPromptCallback, u64),
 }
 
 type Sink = Rc<dyn Fn(Event)>;
@@ -643,6 +646,10 @@ wrap_resource_request_handler! {
             }
             let method = CefString::from(&request.method()).to_string();
             if request.resource_type() == ResourceType::MAIN_FRAME {
+                if shield::needs_warning(&url, &method) {
+                    send(Event::Failed { tab: self.tab, reason: "NOT_ENCRYPTED".into(), url });
+                    return ReturnValue::CANCEL;
+                }
                 if method == "GET" && let Some(better) = shield::clean(&url) {
                     request.set_url(Some(&better.as_str().into()));
                 }
@@ -727,14 +734,18 @@ pub fn answer(request: u64, allow: bool) {
     match ANSWERS.with_borrow_mut(|all| all.remove(&request)) {
         Some(Answer::Media(callback, wanted)) if allow => callback.cont(wanted),
         Some(Answer::Media(callback, _)) => callback.cancel(),
-        Some(Answer::Prompt(callback)) => callback.cont(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY }),
+        Some(Answer::Prompt(callback, _)) => callback.cont(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY }),
         None => {}
     }
 }
 
-/// Names used here match the `perm-` settings.
+/// Names used here match the `perm-` settings. Empty, which means no, if any part has no name.
 fn permission_names(mask: u32) -> Vec<&'static str> {
-    [(4, "camera"), (256, "location"), (4096, "microphone"), (32768, "notifications"), (16, "clipboard"), (16384, "downloads")]
+    const NAMES: [(u32, &str); 6] = [(4, "camera"), (256, "location"), (4096, "microphone"), (32768, "notifications"), (16, "clipboard"), (16384, "downloads")];
+    if NAMES.iter().fold(mask, |left, (bit, _)| left & !bit) != 0 {
+        return Vec::new();
+    }
+    NAMES
         .into_iter()
         .filter_map(|(bit, name)| (mask & bit != 0).then_some(name))
         .collect()
@@ -756,12 +767,21 @@ wrap_permission_handler! {
             1
         }
 
-        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _id: u64, origin: Option<&CefString>, wanted: u32, callback: Option<&mut PermissionPromptCallback>) -> c_int {
+        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, id: u64, origin: Option<&CefString>, wanted: u32, callback: Option<&mut PermissionPromptCallback>) -> c_int {
             let Some(callback) = callback else { return 0 };
             let request = next_request();
-            ANSWERS.with_borrow_mut(|all| all.insert(request, Answer::Prompt(callback.clone())));
+            ANSWERS.with_borrow_mut(|all| all.insert(request, Answer::Prompt(callback.clone(), id)));
             send(Event::Ask { tab: self.tab, origin: text(origin), what: permission_names(wanted), request });
             1
+        }
+
+        // Chromium swaps prompts when a page asks for several things. An answer to
+        // the one it took back would count for the one that replaced it.
+        fn on_dismiss_permission_prompt(&self, _browser: Option<&mut Browser>, id: u64, _result: PermissionRequestResult) {
+            let gone = |answer: &Answer| matches!(answer, Answer::Prompt(_, prompt) if *prompt == id);
+            ANSWERS.with_borrow_mut(|all| {
+                all.extract_if(|_, answer| gone(answer)).for_each(|(request, _)| send(Event::AskGone(request)));
+            });
         }
     }
 }

@@ -61,7 +61,7 @@ What's missing or rough today:
 - Some cookie banners still show up, and some video ads get through.
 - Typing that needs an input method, such as Japanese or Chinese, doesn't work in web pages.
 - Sign-in windows that need to talk back to the page that opened them can fail.
-- The Windows and Linux code has never been built. The iPhone and Android apps haven't been started.
+- It only runs on a Mac. Windows is switched off until Chromium's sandbox works there, and the Linux code has never been built. The iPhone and Android apps haven't been started.
 
 Keep your other browser for now. It'll be pleased to have you back.
 
