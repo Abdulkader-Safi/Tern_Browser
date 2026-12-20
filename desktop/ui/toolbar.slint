@@ -98,7 +98,7 @@ export component Toolbar inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: Browser.window-buttons && !Browser.horizontal-tabs && Browser.sidebar == SidebarMode.hidden ? 78px : 4px;
+        padding-left: Browser.window-buttons && !Browser.horizontal-tabs && (Browser.sidebar == SidebarMode.hidden || Browser.sidebar-right) ? 78px : 4px;
         padding-right: 4px;
         spacing: 4px;
         if !Browser.horizontal-tabs && Browser.sidebar == SidebarMode.hidden: VerticalLayout {

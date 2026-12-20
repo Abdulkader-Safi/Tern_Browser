@@ -339,7 +339,9 @@ impl State {
     }
 
     fn forget_history(&mut self, gone: impl Fn(&Page) -> bool) {
-        self.store.history.retain(|p| !gone(p));
+        for pages in [&mut self.store.history, &mut self.store.archive, &mut self.closed] {
+            pages.retain(|p| !gone(p));
+        }
         self.forget_icons();
         self.dirty = true;
     }
@@ -570,6 +572,7 @@ impl State {
         self.closed.clear();
         self.downloads.retain(|d| matches!(d.state, DownloadState::Active | DownloadState::Paused));
         self.forget_icons();
+        let _ = std::fs::remove_file(self.profile.join("state.damaged.json"));
         // Site storage has no "clear" call, so its folder goes when Tern quits.
         self.wipe_on_exit = true;
         self.dirty = true;
@@ -645,7 +648,7 @@ impl SpaceTabs {
             if let Some(cookies) = context.cookie_manager(None) {
                 cookies.delete_cookies(None, None, None);
             }
-            context.clear_http_cache(None);
+            engine::clear_cache(context);
         }
     }
 }
@@ -1906,6 +1909,11 @@ impl App {
                         ids.into_iter().for_each(|id| s.close(id));
                     }
                     s.closed.clear();
+                    s.store.paused_hosts.clear();
+                    s.insecure_hosts.clear();
+                    s.apply_shield();
+                    // Again, now that no bookmark, pin or tab needs them.
+                    s.forget_icons();
                 });
                 self.notice("Everything on this device was deleted");
             }
@@ -2081,9 +2089,13 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             }
             s.dirty = true;
         }
-        Event::Icon(id, pixels) => {
+        Event::Icon(id, host, pixels) => {
             let Some(tab) = s.tab(id) else { return };
-            let (host, icon) = (shield::host_of(&tab.url), Image::from_rgba8_premultiplied(pixels));
+            // The tab may have moved on to another site while this was downloading.
+            if shield::host_of(&tab.url) != host {
+                return;
+            }
+            let icon = Image::from_rgba8_premultiplied(pixels);
             tab.icon = Some(icon.clone());
             let same = |old: &Image| old.to_rgba8().map(|p| p.as_bytes().to_vec()) == icon.to_rgba8().map(|p| p.as_bytes().to_vec());
             if !host.is_empty() && !s.icons.get(&host).is_some_and(same) {

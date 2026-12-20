@@ -33,7 +33,8 @@ pub enum Event {
     Loading { tab: TabId, loading: bool, back: bool, forward: bool },
     Url(TabId, String),
     Title(TabId, String),
-    Icon(TabId, Pixels),
+    /// The site it belongs to comes along, because it arrives late.
+    Icon(TabId, String, Pixels),
     /// Chromium took this question back.
     AskGone(u64),
     /// Icons of pinned sites, by host.
@@ -545,8 +546,10 @@ wrap_display_handler! {
         fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, urls: Option<&mut CefStringList>) {
             // The list is only borrowed, and a clone of it is empty.
             let first = urls.and_then(|urls| std::mem::take(urls).into_iter().next());
-            if let (Some(url), Some(host)) = (first, browser.and_then(|b| b.host())) {
-                host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut IconArrived::new(self.tab)));
+            let Some(browser) = browser else { return };
+            if let (Some(url), Some(host), Some(frame)) = (first, browser.host(), browser.main_frame()) {
+                let site = shield::host_of(&CefString::from(&frame.url()).to_string());
+                host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut IconArrived::new(self.tab, site)));
             }
         }
 
@@ -575,9 +578,21 @@ wrap_display_handler! {
     }
 }
 
+wrap_completion_callback! {
+    struct CacheCleared;
+
+    impl CompletionCallback {}
+}
+
+// Chromium calls the callback without checking it, so passing None crashes the app.
+pub fn clear_cache(context: &RequestContext) {
+    context.clear_http_cache(Some(&mut CacheCleared::new()));
+}
+
 wrap_download_image_callback! {
     struct IconArrived {
         tab: TabId,
+        site: String,
     }
 
     impl DownloadImageCallback {
@@ -588,7 +603,7 @@ wrap_download_image_callback! {
             let mut bytes = vec![0; bitmap.size()];
             bitmap.data(Some(&mut bytes), 0);
             if width > 0 && height > 0 && bytes.len() == (width * height * 4) as usize {
-                send(Event::Icon(self.tab, Pixels::clone_from_slice(&bytes, width as u32, height as u32)));
+                send(Event::Icon(self.tab, self.site.clone(), Pixels::clone_from_slice(&bytes, width as u32, height as u32)));
             }
         }
     }
