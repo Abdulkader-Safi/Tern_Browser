@@ -2285,7 +2285,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         }
         Event::Loading { tab: id, loading, back, forward } => {
             let Some(tab) = s.tab(id) else { return };
-            if loading && !tab.loading {
+            if loading {
                 tab.blocked = [0; 4];
             }
             (tab.loading, tab.back, tab.forward) = (loading, back, forward);

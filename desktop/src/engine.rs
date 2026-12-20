@@ -825,6 +825,19 @@ wrap_resource_request_handler! {
     }
 
     impl ResourceRequestHandler {
+        // Also on the network thread. The files of a new page are judged by its address, and the
+        // first ones can come before `on_address_change`. A download leaves the page where it was.
+        fn on_resource_response(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, response: Option<&mut Response>) -> c_int {
+            if let (Some(request), Some(response)) = (request, response) && request.resource_type() == ResourceType::MAIN_FRAME {
+                let text = |s: CefStringUserfree| CefString::from(&s).to_string().to_lowercase();
+                let attached = text(response.header_by_name(Some(&"Content-Disposition".into()))).starts_with("attachment");
+                if !attached && text(response.mime_type()).contains("html") {
+                    set_page(self.tab, &CefString::from(&request.url()).to_string());
+                }
+            }
+            0
+        }
+
         // Runs on the network thread, once for every file a page loads.
         fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
             let Some(request) = request else { return ReturnValue::CONTINUE };
@@ -844,7 +857,6 @@ wrap_resource_request_handler! {
                         send(Event::Upgraded(self.tab, better));
                     }
                 }
-                set_page(self.tab, &url);
             } else {
                 let page = if self.worker.is_empty() { page_of(self.tab) } else { self.worker.clone() };
                 if let Some(kind) = shield::check(&page, &url, resource_name(request.resource_type()), &method) {
