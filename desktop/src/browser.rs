@@ -492,6 +492,18 @@ impl State {
         self.dirty = true;
     }
 
+    /// Every reload goes through here, because the error page goes away only with a new load.
+    fn reload(&mut self, id: TabId, skip_cache: bool) {
+        let Some(tab) = self.tab(id).filter(|t| t.kind == PageKind::Web) else { return };
+        if !tab.error.is_empty() {
+            let url = tab.url.clone();
+            return self.load(id, &url);
+        }
+        if let Some(browser) = &tab.browser {
+            if skip_cache { browser.reload_ignore_cache() } else { browser.reload() }
+        }
+    }
+
     fn apply_shield(&self) {
         let level = self.option("shield-level");
         *shield::CONFIG.write().unwrap() = Some(shield::Config {
@@ -1484,15 +1496,9 @@ impl App {
 
     fn reload(&self) {
         let id = self.current();
-        self.change(|_, s| {
-            let Some(tab) = s.tab(id).filter(|t| t.kind == PageKind::Web) else { return };
-            if !tab.error.is_empty() {
-                let url = tab.url.clone();
-                return s.load(id, &url);
-            }
-            if let Some(browser) = &tab.browser {
-                if tab.loading { browser.stop_load() } else { browser.reload() }
-            }
+        self.change(|_, s| match s.tab(id).and_then(|t| t.browser.as_ref().filter(|_| t.loading)) {
+            Some(browser) => browser.stop_load(),
+            None => s.reload(id, false),
         });
     }
 
@@ -1589,7 +1595,7 @@ impl App {
             "address" => self.open_command(&ui.get_current().url),
             "next-tab" => self.step_tab(1),
             "previous-tab" => self.step_tab(-1),
-            "hard-reload" => self.with_page(|b| b.reload_ignore_cache()),
+            "hard-reload" => self.change(|_, s| s.reload(id, true)),
             "print" => self.with_page(|b| engine::with_host(b, |h| h.print())),
             "history" => self.open_own_page(PageKind::History, "tern://history", "History"),
             "bookmarks" => self.open_list(3),
@@ -1612,8 +1618,8 @@ impl App {
                     }
                     s.dirty = true;
                     s.apply_shield();
+                    s.reload(id, false);
                 });
-                self.with_page(|b| b.reload());
             }
             "allow-insecure" => self.change(|_, s| {
                 let Some(url) = s.tab(id).map(|t| t.url.clone()) else { return };
@@ -1688,7 +1694,7 @@ impl App {
             }
             MenuAction::Save(id, url) => with_tab(id, &|b| engine::with_host(b, |h| h.start_download(Some(&url.as_str().into())))),
             MenuAction::Inspect(id, x, y) => with_tab(id, &|b| engine::with_host(b, |h| h.show_dev_tools(None, None, None, Some(&cef::Point { x, y })))),
-            MenuAction::Reload(id) => with_tab(id, &|b| b.reload()),
+            MenuAction::Reload(id) => self.change(|_, s| s.reload(id, false)),
             MenuAction::Mute(id) => with_tab(id, &|b| engine::with_host(b, |h| h.set_audio_muted(1 - h.is_audio_muted()))),
             MenuAction::Duplicate(id) => self.change(|_, s| {
                 let Some((at, url, title)) = s.index_of(id).map(|i| (i, s.tabs()[i].url.clone(), s.tabs()[i].title.clone())) else { return };
