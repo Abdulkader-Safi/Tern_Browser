@@ -62,6 +62,33 @@ pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
     }
 }
 
+/// Lists the pinned sites, each with a button to edit and one to remove it.
+pub fn show_pins(window: &AppWindow, sites: &[crate::Site]) {
+    for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "general") {
+        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "PINNED SITES") {
+            let mut rows: Vec<_> = sites
+                .iter()
+                .enumerate()
+                .map(|(i, site)| SettingRow {
+                    kind: RowKind::Ghost,
+                    key: format!("pin-{i}").into(),
+                    title: site.name.clone(),
+                    desc: site.url.clone(),
+                    value: "Edit".into(),
+                    picture: site.picture.clone(),
+                    swatch: if site.picture.size().width > 0 { Color::default() } else { site.tint },
+                    removable: true,
+                    ..Default::default()
+                })
+                .collect();
+            let desc = "Pinned sites are on the Start page and at the top of the sidebar.";
+            rows.push(SettingRow { kind: RowKind::Secondary, key: "add-pin".into(), title: "Pin a site".into(), desc: desc.into(), value: "Add".into(), ..Default::default() });
+            section.rows = ModelRc::new(VecModel::from(rows));
+            page.sections.set_row_data(i, section);
+        }
+    }
+}
+
 /// Lists what is installed in the Space on screen.
 pub fn show_extensions(window: &AppWindow, all: &[Extension], toolbar: &[String], space: &str, developer: bool) {
     let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();

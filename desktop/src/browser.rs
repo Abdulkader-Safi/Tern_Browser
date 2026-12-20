@@ -352,7 +352,9 @@ fn show_pinned(w: &AppWindow, s: &State) {
         picture: s.icon(&pin.url),
     };
     let ui = w.global::<Ui>();
-    update(ui.get_pinned(), s.pins.iter().map(site).collect(), |m| ui.set_pinned(m));
+    let sites: Vec<_> = s.pins.iter().map(site).collect();
+    settings::show_pins(w, &sites);
+    update(ui.get_pinned(), sites, |m| ui.set_pinned(m));
 }
 
 fn notice(w: &AppWindow, text: &str) {
@@ -1014,6 +1016,13 @@ fn screen_rate(w: &AppWindow) -> i32 {
     rate.map_or(60, |r| (r as f32 / 1000.0).round() as i32).clamp(30, 240)
 }
 
+/// A title that fits in a menu.
+#[cfg(target_os = "macos")]
+fn short(title: &str) -> String {
+    const MOST: usize = 60;
+    if title.chars().count() <= MOST { title.into() } else { title.chars().take(MOST).chain("...".chars()).collect() }
+}
+
 /// What a key does in Tern. "Control" is the Command key on a Mac, and "meta" is Control.
 fn shortcut(event: &slint::language::KeyEvent) -> Option<&'static str> {
     use slint::platform::Key;
@@ -1184,6 +1193,8 @@ impl App {
             s.apply_prefs();
             load_icons(&s.profile, s.known_hosts());
         });
+        #[cfg(target_os = "macos")]
+        self.add_menus();
         if self.with(|_, s| s.store.set_aside) {
             self.notice("Your tabs and history could not be read. Tern kept the file as state.damaged.json.");
         }
@@ -1528,6 +1539,44 @@ impl App {
     }
 
     // ---- Buttons and keys to state ----
+
+    #[cfg(target_os = "macos")]
+    fn add_menus(&self) {
+        let (app, lists) = (self.clone(), self.clone());
+        let run = move |command: &str| {
+            let (app, command) = (app.clone(), command.to_string());
+            // After the menu has closed.
+            Timer::single_shot(Duration::ZERO, move || match command.split_once(':') {
+                Some(("key", key)) => app.type_with_command(key),
+                Some(("open-settings", page)) => app.open_settings(page),
+                Some(("open", url)) => app.navigate(url, false),
+                Some(("tab", at)) => app.select_index(at.parse().unwrap_or(0)),
+                _ => app.command(&command),
+            });
+        };
+        crate::menus::install(run, move |menu| lists.with(|_, s| {
+            const MOST: usize = 25;
+            let page = |p: &Page| (short(if p.title.is_empty() { &p.url } else { &p.title }), format!("open:{}", p.url));
+            match menu {
+                "History" => s.store.history.iter().rev().take(MOST).map(page).collect(),
+                "Bookmarks" => s.store.bookmarks.iter().take(MOST).map(page).collect(),
+                "Tabs" => s.tabs().iter().enumerate().map(|(i, t)| (short(&t.title), format!("tab:{i}"))).collect(),
+                "Spaces" => s.spaces.iter().enumerate().map(|(i, space)| (short(&space.name), format!("space-{}", i + 1))).collect(),
+                _ => Vec::new(),
+            }
+        }));
+    }
+
+    /// For the Edit menu: the key goes to whatever has the focus, a page or one of Tern's fields.
+    #[cfg(target_os = "macos")]
+    fn type_with_command(&self, key: &str) {
+        use slint::platform::{Key, WindowEvent};
+        let window = self.window.unwrap();
+        let shift = key.chars().any(char::is_uppercase).then_some(Key::Shift);
+        let held: Vec<SharedString> = [Some(Key::Control), shift].into_iter().flatten().map(Into::into).chain([key.into()]).collect();
+        held.iter().for_each(|text| window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() }));
+        held.iter().rev().for_each(|text| window.window().dispatch_event(WindowEvent::KeyReleased { text: text.clone() }));
+    }
 
     fn connect(&self) {
         let window = self.window.unwrap();
@@ -2521,7 +2570,9 @@ impl App {
                 extensions::remove(self.with(|_, s| if s.source().extensions.iter().flatten().any(|e| e.id == id && e.from == extensions::From::Folder) { None } else { first(s) }.unwrap_or(s.source().folder)), id, over);
             }
             "licenses" => self.navigate("chrome://credits/", true),
-            "new-space" => self.command("new-space"),
+            "new-space" | "add-pin" => self.command(key),
+            _ if key.starts_with("pin-") => self.edit(Editing::Pin(key[4..].parse().unwrap_or(0))),
+            _ if key.starts_with("remove-pin-") => self.run_menu(MenuAction::RemovePin(key[11..].parse().unwrap_or(usize::MAX))),
             _ if key.starts_with("space-") => self.edit(Editing::Space(key[6..].parse().unwrap_or(0))),
             "clear-data" => {
                 self.change(|_, s| s.clear_browsing_data());
@@ -3460,6 +3511,17 @@ mod tests {
         // Plain typing, and combinations that belong to the page.
         for (text, held) in [("t", ""), ("T", "s"), ("a", "m"), ("k", "ca"), ("x", "ca"), ("/", "c"), ("", "c"), ("e", "c")] {
             assert_eq!(name(text, held), None, "{held} {text}");
+        }
+        // The menus show the keys that really work.
+        #[cfg(target_os = "macos")]
+        for (title, command, key) in crate::menus::MENUS.iter().flat_map(|(_, items)| *items).filter(|(.., key)| !key.is_empty()) {
+            let letter = key.trim_start_matches(['~', '^']);
+            let mut held = String::from("c");
+            held.extend(letter.chars().any(|c| c.is_uppercase() || "{}".contains(c)).then_some('s'));
+            held.extend(key.starts_with('~').then_some('a'));
+            held.extend(key.starts_with('^').then_some('m'));
+            let does = name(letter, &held);
+            assert!(does == Some(command) || (command.starts_with("key:") && does.is_some()), "{title}: {does:?}");
         }
     }
 }

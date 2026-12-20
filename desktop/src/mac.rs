@@ -2,7 +2,7 @@
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{DefinedClass, define_class, extern_methods, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
-use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
+use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSWindow};
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -21,6 +21,14 @@ define_class!(
             let before = self.ivars().handling.replace(true);
             let _: () = unsafe { msg_send![super(self), sendEvent: event] };
             self.ivars().handling.set(before);
+        }
+
+        // Slint puts its own menu bar back each time the window gets the focus.
+        #[unsafe(method(setMainMenu:))]
+        fn set_main_menu(&self, menu: Option<&NSMenu>) {
+            if menu.is_some_and(crate::menus::is_ours) {
+                let _: () = unsafe { msg_send![super(self), setMainMenu: menu] };
+            }
         }
 
         // The default ends the process on the spot, before Chromium can save cookies.

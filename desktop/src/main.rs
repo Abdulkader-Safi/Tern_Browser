@@ -10,6 +10,8 @@ mod extensions;
 #[cfg(target_os = "macos")]
 mod frames;
 #[cfg(target_os = "macos")]
+mod menus;
+#[cfg(target_os = "macos")]
 mod mac;
 mod search;
 mod settings;

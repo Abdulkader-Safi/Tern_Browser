@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Settings, SettingRow, SettingSection, SettingPage, RowKind } from "settings-data.slint";
-import { Label, SmallLabel, Eyebrow, Icon, Press, Toggle, Button, ButtonKind, Kbd, Radio, Divider, Select, Segmented } from "components.slint";
+import { Label, SmallLabel, Eyebrow, Icon, IconButton, Press, Toggle, Button, ButtonKind, Kbd, Radio, Divider, Select, Segmented } from "components.slint";
 
 component AccentPicker inherits HorizontalLayout {
     in property <int> index;
@@ -28,6 +28,7 @@ component Row inherits Rectangle {
     in property <SettingRow> entry;
     callback changed(int);
     callback action;
+    callback remove;
 
     HorizontalLayout {
         padding: 14px;
@@ -116,6 +117,10 @@ component Row inherits Rectangle {
                 color: Theme.text-secondary;
             }
             if entry.kind == RowKind.kbd: Kbd { keys: entry.value; }
+        }
+        if entry.removable: VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.x; size: 16px; label: "Remove " + entry.title; clicked => { root.remove(); } }
         }
     }
     // Covers the control, so a planned option cannot be changed.
@@ -298,6 +303,7 @@ export component SettingsView inherits Rectangle {
                                     entry: row;
                                     changed(index) => { Settings.changed(row.key, index); }
                                     action => { Settings.action(row.key); }
+                                    remove => { Settings.action("remove-" + row.key); }
                                 }
                             }
                         }

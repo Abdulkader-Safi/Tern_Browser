@@ -15,6 +15,8 @@ export struct SettingRow {
     icon: IconSource,
     // An extension's own icon.
     picture: image,
+    // Has an x, which sends "remove-" and the key.
+    removable: bool,
     // Designed but not working yet. Set from the list in settings.rs.
     planned: bool,
 }
@@ -37,6 +39,7 @@ export global Settings {
 
     in-out property <[SettingPage]> pages: [
         { name: "General", slug: "general", intro: "Startup, default browser, imports and updates.", icon: Icons.settings, sections: [
+            { title: "PINNED SITES", rows: [] },
             { title: "DEFAULT BROWSER", rows: [
                 { kind: RowKind.primary, key: "make-default", title: "Default browser", desc: "Links you open from other apps go to your current default browser.", value: "Make default" },
             ] },
