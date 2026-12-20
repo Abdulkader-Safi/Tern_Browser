@@ -188,9 +188,10 @@ export global Settings {
         ] },
         { name: "Extensions", slug: "extensions", intro: "Add features from the Chrome Web Store.", icon: Icons.blocks, sections: [
             { title: "GET EXTENSIONS", rows: [
-                { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "What you add belongs to the Space you are in.", value: "Open store" },
+                { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "What you add goes to all your Spaces. Each one keeps its own logins.", value: "Open store" },
             ] },
             { title: "INSTALLED", rows: [ { kind: RowKind.info, title: "No extensions installed" } ] },
+            { title: "IN THE TOOLBAR", rows: [ { kind: RowKind.info, title: "Extensions you add can have a button here." } ] },
             { title: "OPTIONS", rows: [
                 { kind: RowKind.toggle, key: "extensions-private", title: "Allow extensions in private windows", desc: "You can still allow single extensions one by one." },
                 { kind: RowKind.toggle, key: "extensions-dev", title: "Developer mode", desc: "Load extensions from a folder. They are off while this is off." },

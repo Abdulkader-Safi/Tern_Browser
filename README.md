@@ -64,7 +64,7 @@ No. It opens real websites and we test it on them, but it's an early build and h
 
 What's missing or rough today:
 
-- Chrome Web Store extensions work, with their popups, shortcuts and side panels. One kind does not: extensions that ask only for the page you press them on (`activeTab`) can't change that page yet. Extensions that ask for a site, or all sites, can.
+- Chrome Web Store extensions work, with their popups, shortcuts and side panels. Pin the ones you use to the toolbar; every Space has its own choice. An extension that works on the page you press it on (`activeTab`) asks once per site. A few of those can't ask, and they can't change the page yet.
 - Sync, the assistant, reader view and private windows aren't built. Their settings say "Not available yet".
 - Some cookie banners still show up, and some video ads get through.
 - Typing that needs an input method, such as Japanese or Chinese, doesn't work in web pages.

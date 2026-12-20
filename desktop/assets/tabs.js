@@ -46,6 +46,9 @@
         if (done) return get(id, tab => done(tab && ours(tab)));
         return get(id).then(ours);
     };
+    // Chromium knows no window or place to put it in. Tern has its own idea of both.
+    const create = tabs.create.bind(tabs);
+    tabs.create = both(({windowId, openerTabId, index, ...want} = {}) => create(want));
     if (chrome.windows) {
         for (const name of ['getCurrent', 'getLastFocused', 'get']) chrome.windows[name] = both(browser);
         chrome.windows.getAll = both(async want => [await browser(want)]);
@@ -70,6 +73,14 @@
         const {format, quality} = all.find(part => part && typeof part == 'object') || {};
         return ask({capture: format == 'png' ? 'png' : 'jpeg', quality: quality ?? 92});
     });
+    if (chrome.permissions?.request) {
+        // Chromium's question hangs from a window that is hidden until Tern brings it up.
+        const request = chrome.permissions.request.bind(chrome.permissions);
+        chrome.permissions.request = both(async want => {
+            await ask({question: true});
+            return request(want).finally(() => ask({question: false}));
+        });
+    }
     if (chrome.sidePanel) {
         chrome.sidePanel.open = both(async want => {
             const {path} = await chrome.sidePanel.getOptions({tabId: want?.tabId || active || undefined});

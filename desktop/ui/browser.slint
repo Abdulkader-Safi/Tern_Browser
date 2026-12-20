@@ -86,7 +86,8 @@ export struct Download {
     paused: bool,
 }
 
-export struct ExtensionItem { id: string, name: string, picture: image }
+// `shown` is a button of its own in the toolbar.
+export struct ExtensionItem { id: string, name: string, picture: image, shown: bool }
 
 export struct ShieldCounts { trackers: int, ads: int, fingerprint: int, banners: int }
 
@@ -206,7 +207,10 @@ export global Browser {
 
     // Extensions that are on in this Space.
     in-out property <[ExtensionItem]> extensions;
+    // The ones with a button of their own in the toolbar.
+    in-out property <[ExtensionItem]> extension-buttons;
     callback press-extension(id: string);
+    callback toggle-extension-button(id: string);
     // The popup of an extension, drawn by Chromium like a page. Pane 2.
     in-out property <Frame> extension-frame;
     in-out property <length> extension-width: 320px;

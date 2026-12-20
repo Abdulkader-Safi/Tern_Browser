@@ -94,6 +94,9 @@ struct SpaceTabs {
     active: TabId,
     /// `None` until Chromium has sent the list.
     extensions: Option<Vec<Extension>>,
+    /// See `SavedSpace`.
+    toolbar: Vec<String>,
+    known: Vec<String>,
 }
 
 /// Where a press on an extension's button is. The same browser goes through all of these.
@@ -368,13 +371,16 @@ fn notice(w: &AppWindow, text: &str) {
 fn show_extensions(w: &AppWindow, s: &State) {
     let ui = w.global::<Ui>();
     let all = s.source().extensions.as_deref().unwrap_or_default();
+    let space = &s.spaces[s.space];
     let item = |e: &Extension| ExtensionItem {
+        shown: space.toolbar.contains(&e.id),
         id: e.id.as_str().into(),
         name: e.name.as_str().into(),
         picture: e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default(),
     };
     ui.set_extensions(model(all.iter().filter(|e| e.on).map(item).collect()));
-    settings::show_extensions(w, all, s.on("extensions-dev"));
+    ui.set_extension_buttons(model(space.toolbar.iter().filter_map(|id| all.iter().find(|e| e.on && e.id == *id)).map(item).collect()));
+    settings::show_extensions(w, all, &space.toolbar, &space.name, s.on("extensions-dev"));
 }
 
 fn show_spaces(w: &AppWindow, s: &State) {
@@ -711,6 +717,8 @@ impl State {
                     name: space.name.clone(),
                     tint: space.tint,
                     folder: space.folder,
+                    toolbar: space.toolbar.clone(),
+                    known: space.known.clone(),
                     active: tabs.iter().position(|t| t.id == space.active).unwrap_or(0),
                     tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, ..Default::default() }).collect(),
                 }
@@ -822,6 +830,10 @@ impl State {
         let Some(extension) = self.source().extensions.iter().flatten().find(|e| e.id == ask.id).filter(|_| self.source().folder == folder) else { return no("This Space is not on screen") };
         let (everywhere, when_pressed, panels) = (extension.may("<all_urls>"), extension.may("activeTab"), extension.may("sidePanel"));
         match ask.what {
+            extensions::Want::Question(open) => {
+                extensions::question(folder, open.then_some(window));
+                extensions::answer(folder, &ask.session, ask.call, Ok(""));
+            }
             extensions::Want::Panel(_) if !panels => no("The sidePanel permission is missing"),
             // Chrome wants a click too. This one can have been anywhere in Tern.
             extensions::Want::Panel(_) if self.pressed.elapsed().min(self.click.2.elapsed()) > Duration::from_secs(5) => no("A side panel can only open after a click"),
@@ -853,6 +865,9 @@ impl State {
 
     /// Takes the next step once everything it needs has arrived.
     fn advance_press(&mut self) {
+        let (id, _, site) = &self.granted;
+        let asks = self.source().extensions.iter().flatten().any(|e| e.id == *id && e.may("activeTab") && !e.may("<all_urls>"));
+        let site = (asks && shield::is_web(site)).then(|| site.clone());
         let Some(press) = &mut self.press else { return };
         let Some(browser) = press.tab.browser.clone().filter(|_| !press.tab.loading && press.tab.opened) else { return };
         let (tab, home) = (press.tab.id, format!("chrome-extension://{}/", press.id));
@@ -873,7 +888,8 @@ impl State {
                 press.step = Step::Told;
                 press.no_popup = matches!(press.goal, Goal::Shortcut(_));
                 if !press.no_popup {
-                    engine::evaluate(tab, &browser, PRESS_POPUP, &extensions::button_script(press.numbers[0]));
+                    let params = serde_json::json!({"expression": extensions::button_script(press.numbers[0], site.as_deref()), "returnByValue": true, "awaitPromise": true, "userGesture": true});
+                    engine::tell(&browser, None, PRESS_POPUP, "Runtime.evaluate", params);
                 }
             }
             Step::Told if press.no_popup && !press.worker.is_empty() => {
@@ -930,7 +946,7 @@ impl State {
 
     fn add_space(&mut self, name: String, tint: u32) {
         let folder = self.spaces.iter().map(|s| s.folder).chain(self.store.trash.iter().copied()).max().map_or(0, |n| n + 1);
-        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None });
+        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None, toolbar: Vec::new(), known: Vec::new() });
         self.create_context(self.spaces.len() - 1);
         self.dirty = true;
     }
@@ -1565,6 +1581,7 @@ impl App {
         on!(on_query_changed, |app| app.show_hits());
         on!(on_accept, |app, i, new_tab| app.accept(i, new_tab));
         on!(on_download_action, |app, id| app.download_action(id));
+        on!(on_toggle_extension_button, |app, id| app.toggle_extension_button(&id));
         on!(on_press_extension, |app, id| app.press_extension(&id, Goal::Button));
         on!(on_extension_closed, |app| app.change(|_, s| if s.press.as_ref().is_some_and(|p| p.step == Step::Popup) { s.end_press() }));
         on!(on_find, |app, text, forward| app.find(&text, forward));
@@ -1611,9 +1628,10 @@ impl App {
         let options = window.global::<Settings>();
         options.on_matches(|page, query| settings::matches(&page, &query));
         let app = self.clone();
-        options.on_changed(move |key, index| match key.strip_prefix("ext-") {
-            Some(id) => extensions::set_on(app.with(|_, s| s.source().folder), id, index == 1),
-            None => app.set_setting(&key, index),
+        options.on_changed(move |key, index| match key.split_once('-') {
+            Some(("ext", id)) => extensions::set_on(app.with(|_, s| s.source().folder), id, index == 1),
+            Some(("bar", id)) => app.toggle_extension_button(id),
+            _ => app.set_setting(&key, index),
         });
         let app = self.clone();
         options.on_action(move |key| app.setting_button(&key));
@@ -1691,6 +1709,19 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Puts an extension in the toolbar of this Space, or takes it out.
+    fn toggle_extension_button(&self, id: &str) {
+        self.with(|w, s| {
+            let toolbar = &mut s.spaces[s.space].toolbar;
+            match toolbar.iter().position(|shown| shown == id) {
+                Some(at) => _ = toolbar.remove(at),
+                None => toolbar.push(id.into()),
+            }
+            s.dirty = true;
+            show_extensions(w, s);
+        });
     }
 
     fn press_extension(&self, id: &str, goal: Goal) {
@@ -2456,7 +2487,10 @@ impl App {
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             _ if key.starts_with("ext-") => {
                 let over = native_view(&self.window.unwrap());
-                extensions::remove(self.with(|_, s| s.source().folder), &key[4..], over);
+                let id = &key[4..];
+                // Where it was added. The copies in other Spaces go once it is not shared any more.
+                let first = |s: &State| s.spaces.iter().find(|space| space.extensions.iter().flatten().any(|e| e.id == id && e.from != extensions::From::Shared)).map(|space| space.folder);
+                extensions::remove(self.with(|_, s| if s.source().extensions.iter().flatten().any(|e| e.id == id && e.from == extensions::From::Folder) { None } else { first(s) }.unwrap_or(s.source().folder)), id, over);
             }
             "licenses" => self.navigate("chrome://credits/", true),
             "new-space" => self.command("new-space"),
@@ -2564,7 +2598,7 @@ impl State {
     fn restore_tabs(&mut self) {
         let reopen = self.option("startup") == 0;
         for saved in std::mem::take(&mut self.store.spaces) {
-            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None };
+            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None, toolbar: saved.toolbar, known: saved.known };
             for (i, page) in saved.tabs.into_iter().enumerate().filter(|_| reopen) {
                 let tab = Tab { last_used: page.time, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
                 if i == saved.active {
@@ -2595,8 +2629,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::ContextReady(folder) => {
             if let Some(at) = s.spaces.iter().position(|space| space.folder == folder) {
                 s.spaces[at].ready = true;
-                // The ones from a folder are not in there.
-                if extensions::any_in(&engine::space_folder(&s.profile, folder)) || s.on("extensions-dev") {
+                // The other two are not in there, or not yet.
+                if extensions::any_in(&engine::space_folder(&s.profile, folder)) || extensions::any_shared(&s.profile) || s.on("extensions-dev") {
                     s.watch_extensions(at);
                 }
             }
@@ -2899,16 +2933,47 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 s.answer_extension(folder, ask, native_view(w));
             }
         }
-        Event::Extensions(folder, list) => {
+        Event::Extensions(folder, mut list) => {
+            use extensions::From;
+            let others = s.spaces.len() > 1;
             let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
-            let before = space.extensions.replace(list);
-            if before.is_none() {
+            // Removed in another Space. Chromium takes it away when Tern starts again.
+            list.retain(|e| e.from != From::Shared || extensions::is_shared(&s.profile, &e.id));
+            if space.extensions.is_none() {
                 extensions::set_developer_mode(folder, s.store.settings.get("extensions-dev") == Some(&1));
             }
-            let new = before.and_then(|old| space.extensions.iter().flatten().find(|e| !old.iter().any(|o| o.id == e.id)).map(|e| e.name.clone()));
-            if let Some(name) = new {
-                notice(w, &format!("{name} was added. It is under the Extensions button."));
+            for e in &list {
+                if space.known.contains(&e.id) {
+                    continue;
+                }
+                space.known.push(e.id.clone());
+                s.dirty = true;
+                // Chromium waits for a yes, and it got one in the other Space.
+                if e.from == From::Shared && !e.on {
+                    extensions::set_on(folder, &e.id, true);
+                }
+                let shared = e.from == From::Store && extensions::share(&s.profile, &e.id, true).is_ok() && others;
+                if space.extensions.is_some() && e.from != From::Shared {
+                    let more = if shared { " Your other Spaces get it when Tern starts again." } else { "" };
+                    notice(w, &format!("{} was added. It is under the Extensions button.{more}", e.name));
+                }
             }
+            space.extensions = Some(list);
+            show_extensions(w, s);
+        }
+        Event::ExtensionRemoved(id) => {
+            _ = extensions::share(&s.profile, &id, false);
+            for space in &mut s.spaces {
+                space.known.retain(|known| *known != id);
+                space.toolbar.retain(|shown| *shown != id);
+                if let Some(all) = &mut space.extensions {
+                    if all.iter().any(|e| e.id == id && e.from == extensions::From::Shared) {
+                        extensions::set_on(space.folder, &id, false);
+                    }
+                    all.retain(|e| e.id != id);
+                }
+            }
+            s.dirty = true;
             show_extensions(w, s);
         }
         Event::NotLoaded(why) => notice(w, &format!("The extension could not be added. {why}")),

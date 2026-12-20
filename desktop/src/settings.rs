@@ -63,10 +63,10 @@ pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
 }
 
 /// Lists what is installed in the Space on screen.
-pub fn show_extensions(window: &AppWindow, all: &[Extension], developer: bool) {
+pub fn show_extensions(window: &AppWindow, all: &[Extension], toolbar: &[String], space: &str, developer: bool) {
+    let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();
     for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "extensions") {
         for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "INSTALLED") {
-            let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();
             let mut rows: Vec<_> = all
                 .iter()
                 .map(|e| SettingRow {
@@ -88,6 +88,19 @@ pub fn show_extensions(window: &AppWindow, all: &[Extension], developer: bool) {
                 rows.push(SettingRow { kind: RowKind::Secondary, key: "load-extension".into(), title: "Load from a folder".into(), desc: desc.into(), value: "Choose".into(), ..Default::default() });
             }
             section.rows = ModelRc::new(VecModel::from(rows));
+            page.sections.set_row_data(i, section);
+        }
+        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "IN THE TOOLBAR") {
+            let about = SettingRow { kind: RowKind::Info, title: format!("Buttons for {space}. Every Space has its own choice.").into(), ..Default::default() };
+            let button = |e: &Extension| SettingRow {
+                kind: RowKind::Toggle,
+                key: format!("bar-{}", e.id).into(),
+                title: e.name.as_str().into(),
+                index: toolbar.contains(&e.id) as i32,
+                picture: picture(e),
+                ..Default::default()
+            };
+            section.rows = ModelRc::new(VecModel::from_iter([about].into_iter().chain(all.iter().filter(|e| e.on).map(button))));
             page.sections.set_row_data(i, section);
         }
     }

@@ -19,11 +19,21 @@ pub struct Extension {
     pub name: String,
     pub detail: String,
     pub on: bool,
+    pub from: From,
     pub icon: Option<Pixels>,
     /// What it may do and the sites it may do it on, as in its manifest.
     pub permissions: Vec<String>,
     /// Name, key code and held keys of each shortcut. See `input::code`.
     pub shortcuts: Vec<(String, (i32, u32))>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum From {
+    /// Someone added it here.
+    Store,
+    /// Someone added it in another Space. See `share`.
+    Shared,
+    Folder,
 }
 
 impl Extension {
@@ -45,6 +55,8 @@ pub enum Want {
     Capture(String, i64),
     /// Its side panel, with this page.
     Panel(String),
+    /// Chromium is about to ask the person something for it, or is done.
+    Question(bool),
 }
 
 #[derive(Default)]
@@ -133,19 +145,59 @@ pub fn load(folder: usize) {
     run(folder, &format!("chrome.developerPrivate.loadUnpacked({{failQuietly: true, populateError: true}}).then(e => e?.error && console.log('{NOT_LOADED}' + e.error)).catch(() => 0)"));
 }
 
-/// Chromium asks before it removes one. Its question belongs to the hidden window, so that comes
-/// up until there is an answer: see-through, and in the place of ours.
-// ponytail: only see-through on macOS. The other systems need their own way before Tern ships there.
-pub fn remove(folder: usize, id: &str, over: sys::cef_window_handle_t) {
-    let found = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).and_then(|h| Some((h.browser.clone()?, h.window.clone()?))));
-    let Some((browser, window)) = found else { return };
+/// Brings the hidden window up, see-through and in the place of ours, so a question of
+/// Chromium that belongs to it can be seen.
+fn show_question(folder: usize, over: sys::cef_window_handle_t) -> Option<Browser> {
+    let (browser, window) = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).and_then(|h| Some((h.browser.clone()?, h.window.clone()?))))?;
     #[cfg(target_os = "macos")]
     if let Some(host) = browser.host() {
         crate::mac::make_invisible(host.window_handle());
         crate::mac::cover(host.window_handle(), over.cast());
     }
     window.show();
-    let script = format!("chrome.management.uninstall({id:?}).catch(() => 0).then(() => console.log('{ANSWERED}'))");
+    Some(browser)
+}
+
+pub fn question(folder: usize, over: Option<sys::cef_window_handle_t>) {
+    match over {
+        Some(over) => _ = show_question(folder, over),
+        None => {
+            let window = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).and_then(|h| h.window.clone()));
+            window.inspect(|w| w.hide());
+        }
+    }
+}
+
+// ---- The same extensions in every Space ----
+
+/// Chromium adds what is listed in this folder to each of its profiles when they start, and
+/// removes it again once it is not listed any more.
+fn shared_file(profile: &Path, id: &str) -> std::path::PathBuf {
+    profile.join("chromium/External Extensions").join(format!("{id}.json"))
+}
+
+pub fn is_shared(profile: &Path, id: &str) -> bool {
+    shared_file(profile, id).exists()
+}
+
+pub fn any_shared(profile: &Path) -> bool {
+    std::fs::read_dir(profile.join("chromium/External Extensions")).is_ok_and(|mut all| all.next().is_some())
+}
+
+pub fn share(profile: &Path, id: &str, on: bool) -> std::io::Result<()> {
+    let file = shared_file(profile, id);
+    if !on {
+        return if file.exists() { std::fs::remove_file(file) } else { Ok(()) };
+    }
+    std::fs::create_dir_all(file.parent().unwrap_or(profile))?;
+    std::fs::write(file, r#"{"external_update_url": "https://clients2.google.com/service/update2/crx"}"#)
+}
+
+/// Chromium asks before it removes one.
+// ponytail: only see-through on macOS. The other systems need their own way before Tern ships there.
+pub fn remove(folder: usize, id: &str, over: sys::cef_window_handle_t) {
+    let Some(browser) = show_question(folder, over) else { return };
+    let script = format!("chrome.management.uninstall({id:?}).then(() => {id:?}, () => '').then(gone => console.log('{ANSWERED}' + gone))");
     // Chromium wants this to come from a click, and it did.
     tell(&browser, None, 0, "Runtime.evaluate", serde_json::json!({"expression": script, "userGesture": true}));
 }
@@ -260,10 +312,11 @@ impl Helper {
                 // Who asks comes from Chromium, the rest from the extension.
                 let id = part.id.clone();
                 let wish: serde_json::Value = serde_json::from_str(params["payload"].as_str()?).ok()?;
+                let question = wish["question"].as_bool().map(Want::Question);
                 let what = match (wish["capture"].as_str(), wish["panel"].as_str()) {
                     (Some(format), _) => Want::Capture(if format == "png" { "png" } else { "jpeg" }.into(), wish["quality"].as_i64().unwrap_or(92).clamp(0, 100)),
                     (_, Some(url)) if owner(url) == Some(&id) => Want::Panel(url.into()),
-                    _ => return None,
+                    _ => question?,
                 };
                 return Some(Ask { id, session: part.session.clone(), call: wish["call"].as_i64()?, what });
             }
@@ -319,11 +372,29 @@ wrap_dev_tools_message_observer! {
     }
 }
 
+/// In Chrome a press lets an extension with `activeTab` into the page on screen. Chromium has no
+/// way to do that for our tabs, so this asks for the one site, with Chromium's own question. It
+/// asks once per site, and only works if the extension lists sites among its optional permissions.
+// ponytail: an extension without those still cannot change the page.
+fn site_script(site: &str) -> String {
+    let want = serde_json::json!({"origins": [format!("{site}/*")]});
+    format!(
+        "for (let i = 0; i < 40 && !globalThis.ternTabs; i++) await new Promise(next => setTimeout(next, 50));
+    if (globalThis.ternTabs && !await chrome.permissions.contains({want}).catch(() => true)) {{
+        const {{optional_host_permissions: hosts = [], optional_permissions: more = []}} = chrome.runtime.getManifest();
+        if ([...hosts, ...more].some(p => p == '<all_urls>' || p.includes('://'))) await chrome.permissions.request({want}).catch(() => false);
+    }}"
+    )
+}
+
 /// Answers with the popup behind the button for tab `number`. If the button opens the side
 /// panel, that comes after "panel:". Empty if the extension wants to hear about it itself.
-pub fn button_script(number: i64) -> String {
+/// `site` is the one to ask for first.
+pub fn button_script(number: i64, site: Option<&str>) -> String {
+    let ask = site.map(site_script).unwrap_or_default();
     format!(
         "(async (tabId = {number} || undefined) => {{
+    {ask}
     const popup = await chrome.action?.getPopup({{tabId}});
     if (popup || !(await chrome.sidePanel?.getPanelBehavior())?.openPanelOnActionClick) return popup || '';
     const {{path}} = await chrome.sidePanel.getOptions({{tabId}});
@@ -379,7 +450,7 @@ fn list_script() -> String {
         const all = await chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true, includeTerminated: true}});
         const may = new Map((await chrome.management.getAll()).map(e => [e.id, [...e.permissions, ...e.hostPermissions]]));
         console.log('{LIST}' + JSON.stringify(all.filter(e => e.id != '{BRIDGE}' && e.type == 'EXTENSION').map(e => ({{
-            id: e.id, name: e.name, detail: e.description, on: e.state == 'ENABLED', icon: e.iconUrl, may: may.get(e.id) || [],
+            id: e.id, name: e.name, detail: e.description, on: e.state == 'ENABLED', from: e.location, icon: e.iconUrl, may: may.get(e.id) || [],
             keys: e.commands.filter(c => c.isActive && c.keybinding).map(c => [c.name, c.keybinding]),
         }}))));
     }};
@@ -405,7 +476,11 @@ fn read_list(json: &str) -> Vec<Extension> {
             let real = id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
             let permissions = e["may"].as_array().into_iter().flatten().filter_map(|p| Some(p.as_str()?.to_string())).collect();
             let shortcuts = e["keys"].as_array().into_iter().flatten().filter_map(|k| Some((k[0].as_str()?.to_string(), crate::engine::input::named(k[1].as_str()?)?))).collect();
-            real.then(|| Extension { id, name: part("name"), detail: part("detail"), on: e["on"] == true, icon, permissions, shortcuts })
+            real.then(|| Extension { id, name: part("name"), detail: part("detail"), on: e["on"] == true, from: match e["from"].as_str() {
+                Some("UNPACKED") => From::Folder,
+                Some("THIRD_PARTY") => From::Shared,
+                _ => From::Store,
+            }, icon, permissions, shortcuts })
         })
         .collect()
 }
@@ -520,9 +595,11 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, message: Option<&CefString>, _source: Option<&CefString>, _line: c_int) -> c_int {
             let message = message.map(|m| m.to_string()).unwrap_or_default();
-            if message == ANSWERED {
-                let window = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == self.folder).and_then(|h| h.window.clone()));
-                window.inspect(|w| w.hide());
+            if let Some(gone) = message.strip_prefix(ANSWERED) {
+                question(self.folder, None);
+                if !gone.is_empty() {
+                    send(Event::ExtensionRemoved(gone.into()));
+                }
                 return 1;
             }
             if let Some(why) = message.strip_prefix(NOT_LOADED) {

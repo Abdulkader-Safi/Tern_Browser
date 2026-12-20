@@ -58,6 +58,10 @@ pub struct SavedSpace {
     pub folder: usize,
     pub tabs: Vec<Page>,
     pub active: usize,
+    /// Extensions with a button of their own in the toolbar.
+    pub toolbar: Vec<String>,
+    /// Extensions that were here before. A new one is switched on, and shared with the other Spaces.
+    pub known: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

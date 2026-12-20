@@ -359,12 +359,20 @@ export component ExtensionsPanel inherits Panel {
                     height: 40px;
                     HorizontalLayout {
                         padding-left: 10px;
-                        padding-right: 10px;
+                        padding-right: 44px;
                         spacing: 12px;
                         VerticalLayout { alignment: center; Image { width: 20px; height: 20px; source: item.picture; } }
                         Label { text: item.name; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
                     }
                     Press { radius: 8px; label: item.name; clicked => { Browser.press-extension(item.id); } }
+                    IconButton {
+                        x: parent.width - self.width - 6px;
+                        icon: Icons.pin;
+                        size: 16px;
+                        tint: item.shown ? Theme.accent-default : Theme.text-muted;
+                        label: item.shown ? "Hide " + item.name + " from the toolbar" : "Show " + item.name + " in the toolbar";
+                        clicked => { Browser.toggle-extension-button(item.id); }
+                    }
                 }
             }
         }
