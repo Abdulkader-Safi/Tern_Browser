@@ -1644,9 +1644,13 @@ impl App {
             "minimize-window" => window.window().set_minimized(true),
             "full-screen" => window.window().set_fullscreen(!window.window().is_fullscreen()),
             "toggle-shield" => {
+                let off = self.with(|_, s| s.option("shield-level") == 2);
+                if off {
+                    self.set_setting("shield-level", 0);
+                }
                 self.change(|_, s| {
                     let Some(host) = s.tab(id).map(|t| shield::host_of(&t.url)).filter(|h| !h.is_empty()) else { return };
-                    if !s.store.paused_hosts.remove(&host) {
+                    if !s.store.paused_hosts.remove(&host) && !off {
                         s.store.paused_hosts.insert(host);
                     }
                     s.dirty = true;
