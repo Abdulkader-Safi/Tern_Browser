@@ -155,6 +155,12 @@ fn show_question(folder: usize, over: sys::cef_window_handle_t) -> Option<Browse
         crate::mac::cover(host.window_handle(), over.cast());
     }
     window.show();
+    // Chromium may take the other hidden window for it.
+    ASKING.set(true);
+    #[cfg(target_os = "macos")]
+    for host in PARKED.with_borrow(|all| all.iter().filter(|(f, _)| *f == folder).filter_map(|(_, b)| b.host()).collect::<Vec<_>>()) {
+        crate::mac::cover(host.window_handle(), over.cast());
+    }
     Some(browser)
 }
 
@@ -162,6 +168,7 @@ pub fn question(folder: usize, over: Option<sys::cef_window_handle_t>) {
     match over {
         Some(over) => _ = show_question(folder, over),
         None => {
+            ASKING.set(false);
             let window = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).and_then(|h| h.window.clone()));
             window.inspect(|w| w.hide());
         }
@@ -300,6 +307,11 @@ impl Helper {
                 self.parts[at].session = text(&params["sessionId"]);
                 self.tell(Some(&self.parts[at].session), 0, "Runtime.enable", serde_json::json!({}));
                 self.tell(Some(&self.parts[at].session), 0, "Runtime.addBinding", serde_json::json!({"name": "ternAsk"}));
+                // A page may still be blank, and can be loaded again.
+                if params["targetInfo"]["type"] == "page" {
+                    self.tell(Some(&self.parts[at].session), 0, "Page.enable", serde_json::json!({}));
+                    self.tell(Some(&self.parts[at].session), 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": tabs_script(&self.numbers)}));
+                }
                 self.tell_numbers(&self.parts[at]);
                 if self.parts[at].id == BRIDGE {
                     self.ask_numbers();
@@ -620,8 +632,14 @@ wrap_display_handler! {
 // a button in it. It crashes if the window is gone by then.
 thread_local!(static PARKED: RefCell<Vec<(usize, Browser)>> = const { RefCell::new(Vec::new()) });
 
+// A question of Chromium is open.
+thread_local!(static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// Chromium brings its window to the front for every new tab, so this runs all the time.
 pub fn hide_parked() {
+    if ASKING.get() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     PARKED.with_borrow(|all| all.iter().filter_map(|(_, b)| b.host()).for_each(|host| crate::mac::order_out(host.window_handle())));
 }

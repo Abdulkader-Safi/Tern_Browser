@@ -546,6 +546,8 @@ impl State {
             (tab.shown, tab.loading, tab.eager, tab.opened) = (false, false, false, false);
             engine::with_host(&browser, |host| host.close_browser(1));
             engine::forget(id);
+            #[cfg(target_os = "macos")]
+            crate::frames::forget(id);
             // Nothing would report these any more.
             for d in self.downloads.iter_mut().filter(|d| d.tab == id && matches!(d.state, DownloadState::Active | DownloadState::Paused)) {
                 engine::with_download(d.id as u32, |c| c.cancel());
@@ -1005,6 +1007,13 @@ impl SpaceTabs {
     }
 }
 
+/// Frames a second of the screen the window is on.
+fn screen_rate(w: &AppWindow) -> i32 {
+    use slint::winit_030::WinitWindowAccessor;
+    let rate = w.window().with_winit_window(|w| w.current_monitor()?.refresh_rate_millihertz()).flatten();
+    rate.map_or(60, |r| (r as f32 / 1000.0).round() as i32).clamp(30, 240)
+}
+
 /// What a key does in Tern. "Control" is the Command key on a Mac, and "meta" is Control.
 fn shortcut(event: &slint::language::KeyEvent) -> Option<&'static str> {
     use slint::platform::Key;
@@ -1229,6 +1238,8 @@ impl App {
         match event {
             Event::Paint(tab, pixels) => return self.show_frame(tab, |f| f.page = Image::from_rgba8_premultiplied(pixels)),
             Event::Popup(tab, pixels) => return self.show_frame(tab, |f| f.popup = Image::from_rgba8_premultiplied(pixels)),
+            #[cfg(target_os = "macos")]
+            Event::Frame(tab, popup, frame) => return self.show_frame(tab, |f| if popup { f.popup = frame.image() } else { f.page = frame.image() }),
             Event::PopupRect(tab, rect) => {
                 return self.show_frame(tab, |f| match rect {
                     Some([x, y, width, height]) => (f.popup_x, f.popup_y, f.popup_width, f.popup_height) = (x, y, width, height),
@@ -1356,6 +1367,8 @@ impl App {
         let sizes = s.sizes;
         let contexts: Vec<_> = s.spaces.iter().map(|space| space.context.clone().filter(|_| space.ready)).collect();
         let folders: Vec<_> = s.spaces.iter().map(|space| space.folder).collect();
+        let rate = screen_rate(&window);
+        let new_rate = engine::set_frame_rate(rate);
         for space in 0..s.spaces.len() {
             let source = s.context_for(space);
             for tab in s.spaces[space].tabs.iter_mut().filter(|t| t.kind == PageKind::Web) {
@@ -1368,9 +1381,16 @@ impl App {
                 if let Some(browser) = &tab.browser {
                     let resized = shown && tab.view.set(size, scale);
                     let changed = std::mem::replace(&mut tab.shown, shown) != shown;
+                    #[cfg(target_os = "macos")]
+                    if changed && !shown {
+                        crate::frames::forget(tab.id);
+                    }
                     engine::with_host(browser, |host| {
                         if changed {
                             host.was_hidden(!shown as _);
+                        }
+                        if new_rate {
+                            host.set_windowless_frame_rate(rate);
                         }
                         if resized {
                             host.notify_screen_info_changed();
@@ -1619,8 +1639,16 @@ impl App {
         on!(on_focus_page, |app, focused| app.change(|_, s| s.page_focused = focused));
         on!(on_pointer, |app, pane, event, x, y| app.pointer(pane, event, x, y));
         on!(on_pointer_left, |app, pane| if !app.with(|_, s| s.dragging) { app.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(-1.0, -1.0, &Default::default(), false)), 1)) });
+        let rest = std::cell::Cell::new((0.0f32, 0.0f32));
         on!(on_scroll, |app, pane, event, x, y| app.with_pane(pane, |host| {
-            host.send_mouse_wheel_event(Some(&input::mouse(x, y, &event.modifiers, false)), event.delta_x as i32, event.delta_y as i32);
+            #[cfg(target_os = "macos")]
+            let smooth = crate::mac::scrolls_smoothly();
+            #[cfg(not(target_os = "macos"))]
+            let smooth = false;
+            // Chromium takes whole points only. What is left over goes with the next one.
+            let (dx, dy) = (rest.get().0 + event.delta_x, rest.get().1 + event.delta_y);
+            rest.set((dx.fract(), dy.fract()));
+            host.send_mouse_wheel_event(Some(&input::wheel(x, y, &event.modifiers, smooth)), dx as i32, dy as i32);
         }));
         on!(on_key, |app, event, pressed| app.key(event, pressed));
         on!(on_shortcut, |app, event| shortcut(&event).inspect(|name| app.command(name)).is_some() || app.extension_shortcut(&event));
@@ -3041,6 +3069,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        Event::Frame(..) => {}
         Event::UnusedKey(..) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
     }
 }

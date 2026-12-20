@@ -29,6 +29,9 @@ pub enum Event {
     Closed(TabId, i32),
     Paint(TabId, Pixels),
     Popup(TabId, Pixels),
+    /// The same two, still on the graphics card. True is the popup.
+    #[cfg(target_os = "macos")]
+    Frame(TabId, bool, crate::frames::Frame),
     PopupRect(TabId, Option<[f32; 4]>),
     Loading { tab: TabId, loading: bool, back: bool, forward: bool },
     Url(TabId, String),
@@ -409,13 +412,21 @@ fn new_client(tab: TabId, space: usize, view: Arc<View>) -> Client {
     )
 }
 
+// Frames a second, the same as the screen.
+thread_local!(static FRAME_RATE: Cell<c_int> = const { Cell::new(60) });
+
+/// Returns true if the window moved to a screen with another rate.
+pub fn set_frame_rate(rate: c_int) -> bool {
+    FRAME_RATE.replace(rate) != rate
+}
+
 fn page_settings() -> BrowserSettings {
-    BrowserSettings { windowless_frame_rate: 60, background_color: 0xFFFF_FFFF, ..Default::default() }
+    BrowserSettings { windowless_frame_rate: FRAME_RATE.get(), background_color: 0xFFFF_FFFF, ..Default::default() }
 }
 
 /// Opens a page. The browser arrives later, in `Event::Created`. `space` is the folder `context` belongs to.
 pub fn create_browser(tab: TabId, space: usize, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
-    let window = WindowInfo::default().set_as_windowless(parent);
+    let window = WindowInfo { shared_texture_enabled: cfg!(target_os = "macos") as _, ..WindowInfo::default().set_as_windowless(parent) };
     browser_host_create_browser(Some(&window), Some(&mut new_client(tab, space, view)), Some(&url.into()), Some(&page_settings()), None, Some(context));
 }
 
@@ -608,6 +619,15 @@ wrap_render_handler! {
             send(if kind == PaintElementType::VIEW { Event::Paint(self.tab, pixels) } else { Event::Popup(self.tab, pixels) });
         }
 
+        #[cfg(target_os = "macos")]
+        fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
+            let Some(info) = info else { return };
+            let (popup, size) = (kind != PaintElementType::VIEW, &info.extra.coded_size);
+            if let Some(frame) = crate::frames::copy(self.tab, popup, info.shared_texture_io_surface, size.width, size.height) {
+                send(Event::Frame(self.tab, popup, frame));
+            }
+        }
+
         fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
             if show == 0 {
                 send(Event::PopupRect(self.tab, None));
@@ -793,7 +813,7 @@ wrap_life_span_handler! {
                 View::new(size, scale)
             });
             let parent = window.parent_view;
-            *window = WindowInfo::default().set_as_windowless(parent.cast());
+            *window = WindowInfo { shared_texture_enabled: cfg!(target_os = "macos") as _, ..WindowInfo::default().set_as_windowless(parent.cast()) };
             *client = Some(new_client(tab, self.space, view.clone()));
             *settings = page_settings();
             send(Event::OpenWindow { from: self.tab, tab, view, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
@@ -1163,6 +1183,13 @@ pub mod input {
 
     pub fn mouse(x: f32, y: f32, m: &KeyboardModifiers, dragging: bool) -> MouseEvent {
         MouseEvent { x: x as i32, y: y as i32, modifiers: flags(m) | if dragging { LEFT_BUTTON } else { 0 } }
+    }
+
+    /// `smooth` is a trackpad. Its steps are small and many, and Chromium must not add its own.
+    pub fn wheel(x: f32, y: f32, m: &KeyboardModifiers, smooth: bool) -> MouseEvent {
+        const PRECISE: u32 = 1 << 14;
+        let event = mouse(x, y, m, false);
+        MouseEvent { modifiers: event.modifiers | if smooth { PRECISE } else { 0 }, ..event }
     }
 
     /// Windows key code, macOS key code and character for keys that do not type text.

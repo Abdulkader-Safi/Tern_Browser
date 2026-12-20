@@ -8,6 +8,8 @@ mod browser;
 mod engine;
 mod extensions;
 #[cfg(target_os = "macos")]
+mod frames;
+#[cfg(target_os = "macos")]
 mod mac;
 mod search;
 mod settings;
@@ -45,6 +47,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     slint::BackendSelector::new().with_winit_window_attributes_hook(window_style).select()?;
     let window = AppWindow::new()?;
+    #[cfg(target_os = "macos")]
+    window.window().set_rendering_notifier(|state, _| {
+        if matches!(state, slint::RenderingState::RenderingSetup) {
+            frames::remember_context();
+        }
+    })?;
     let profile = store::profile_dir();
     std::fs::create_dir_all(&profile)?;
     // Two copies would write over each other's tabs. The system lets go of this even after a crash.

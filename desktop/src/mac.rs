@@ -72,13 +72,14 @@ pub fn make_invisible(view: *mut std::ffi::c_void) {
     }
 }
 
-/// Puts the window of the first view in the place of the second one's.
+/// Shows the window of the first view in the place of the second one's.
 pub fn cover(view: *mut std::ffi::c_void, over: *mut std::ffi::c_void) {
     // SAFETY: both are views of windows that are still open, or null.
     unsafe {
         let window = |view: *mut std::ffi::c_void| -> Option<Retained<NSWindow>> { msg_send![view.cast::<AnyObject>().as_ref()?, window] };
         if let (Some(window), Some(over)) = (window(view), window(over)) {
             window.setFrame_display(over.frame(), false);
+            window.orderFront(None);
         }
     }
 }
@@ -105,6 +106,13 @@ pub fn clear_title_bars() {
             window.setTitleVisibility(objc2_app_kit::NSWindowTitleVisibility::Hidden);
         }
     }
+}
+
+/// Whether the scrolling going on now comes from a trackpad, or a mouse like one.
+pub fn scrolls_smoothly() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let event = NSApplication::sharedApplication(mtm).currentEvent();
+    event.is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::ScrollWheel && e.hasPreciseScrollingDeltas())
 }
 
 /// What the key going down now types when Option is not held.

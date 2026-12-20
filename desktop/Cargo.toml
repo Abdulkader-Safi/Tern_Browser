@@ -33,7 +33,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 [build-dependencies]
 slint-build = "~1.19"
 
-# Page frames are converted on every paint, which is too slow without optimization.
+# Without the graphics card every page frame is converted, which is too slow without optimization.
 [profile.dev]
 opt-level = 1
 
