@@ -2085,12 +2085,17 @@ impl App {
     }
 
     fn download_action(&self, id: i32) {
-        self.with(|_, s| {
-            let Some(item) = s.downloads.iter().find(|d| d.id == id) else { return };
+        self.change(|_, s| {
+            let Some(item) = s.downloads.iter_mut().find(|d| d.id == id) else { return };
             match item.state {
                 DownloadState::Active => engine::with_download(id as u32, |c| c.pause()),
                 DownloadState::Paused => engine::with_download(id as u32, |c| c.resume()),
-                _ => show_in_folder(&item.path),
+                _ => {
+                    if !item.path.exists() {
+                        item.status = "Moved or deleted".into();
+                    }
+                    show_in_folder(&item.path);
+                }
             }
         });
     }
@@ -2869,13 +2874,13 @@ fn copy_text(text: &str) {
     }
 }
 
+/// Opens the folder alone when the file is not there any more, because Finder would do nothing.
 fn show_in_folder(path: &std::path::Path) {
-    let _ = if cfg!(target_os = "macos") {
-        Command::new("open").arg("-R").arg(path).spawn()
-    } else if cfg!(windows) {
-        Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
-    } else {
-        Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
+    let folder = path.parent().unwrap_or(path);
+    let _ = match path.exists() {
+        true if cfg!(target_os = "macos") => Command::new("open").arg("-R").arg(path).spawn(),
+        true if cfg!(windows) => Command::new("explorer").arg(format!("/select,{}", path.display())).spawn(),
+        _ => Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(folder).spawn(),
     };
 }
 
