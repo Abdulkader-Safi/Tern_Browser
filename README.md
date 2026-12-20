@@ -121,7 +121,9 @@ You need Rust 1.95 or newer, Xcode's command line tools and CMake. The first bui
     cd desktop
     ./run-mac.sh
 
-To have it in your Applications folder, run `./run-mac.sh --install`.
+That is a build for working on Tern. It has its own profile, "Tern Dev", and its cookies are locked with a key that isn't secret, so don't sign in to anything that matters there.
+
+To use Tern, run `./run-mac.sh --install`. It puts the release build in your Applications folder, with the key to your cookies in the Mac's Keychain. macOS may ask whether Tern can use "Chromium Safe Storage". That's the key.
 
 Run the tests with `cargo test` in the same folder.
 

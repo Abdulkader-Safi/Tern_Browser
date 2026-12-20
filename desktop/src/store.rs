@@ -115,7 +115,9 @@ pub fn profile_dir() -> PathBuf {
     } else {
         var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
     };
-    base.unwrap_or_default().join("Tern")
+    // Debug builds lock cookies with a key everyone knows (see `use-mock-keychain`), so they
+    // stay away from the real ones, which they could not read anyway.
+    base.unwrap_or_default().join(if cfg!(debug_assertions) { "Tern Dev" } else { "Tern" })
 }
 
 impl Store {

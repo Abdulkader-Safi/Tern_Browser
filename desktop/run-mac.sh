@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds Tern, puts it in an app bundle with Chromium, and starts it.
 # Usage: ./run-mac.sh [--release] [--build-only] [--install]
-# --install puts it in Applications instead of starting it.
+# Without --release it is a build for development, with a profile of its own.
+# --install puts the release build in Applications instead of starting it.
 set -e
 cd "$(dirname "$0")"
 profile=debug flag= run=yes install=
@@ -9,10 +10,14 @@ for arg; do
     case $arg in
         --release) profile=release flag=--release ;;
         --build-only) run= ;;
-        --install) run= install=yes ;;
+        --install) run= install=yes profile=release flag=--release ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
+if [ -n "$install" ] && pgrep -f '^/Applications/Tern.app/Contents/MacOS/Tern' >/dev/null; then
+    echo "Quit Tern first, so it can be replaced" >&2
+    exit 1
+fi
 cargo build $flag
 
 app=target/$profile/Tern.app
@@ -61,7 +66,7 @@ for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
     name="Tern Helper$kind"
     helper="$contents/Frameworks/$name.app/Contents"
     mkdir -p "$helper/MacOS"
-    plist "$helper" "$name" app.tern.browser.helper "<key>LSUIElement</key><string>1</string>"
+    plist "$helper" "$name" app.tern.browser.helper "<key>LSUIElement</key><true/>"
     rm -f "$helper/MacOS/$name"
     cp "target/$profile/tern_helper" "$helper/MacOS/$name"
 done
