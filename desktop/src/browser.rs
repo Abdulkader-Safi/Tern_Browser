@@ -187,6 +187,8 @@ pub struct State {
     /// Address of each line on the History page.
     history_rows: Vec<String>,
     click: (f32, f32, u64, i32),
+    /// The left button went down in a page and is not up yet.
+    dragging: bool,
     insecure_hosts: HashSet<String>,
     /// A dangerous button that was pressed once and waits for a second press.
     armed: (String, std::time::Instant),
@@ -718,6 +720,7 @@ impl App {
             menu: Vec::new(),
             history_rows: Vec::new(),
             click: (0.0, 0.0, 0, 0),
+            dragging: false,
             insecure_hosts: HashSet::new(),
             armed: (String::new(), std::time::Instant::now()),
             started: std::time::Instant::now(),
@@ -1128,7 +1131,7 @@ impl App {
         }));
         on!(on_focus_page, |app, focused| app.change(|_, s| s.page_focused = focused));
         on!(on_pointer, |app, pane, event, x, y| app.pointer(pane, event, x, y));
-        on!(on_pointer_left, |app, pane| app.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(-1.0, -1.0, &Default::default(), false)), 1)));
+        on!(on_pointer_left, |app, pane| if !app.with(|_, s| s.dragging) { app.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(-1.0, -1.0, &Default::default(), false)), 1)) });
         on!(on_scroll, |app, pane, event, x, y| app.with_pane(pane, |host| {
             host.send_mouse_wheel_event(Some(&input::mouse(x, y, &event.modifiers, false)), event.delta_x as i32, event.delta_y as i32);
         }));
@@ -1181,6 +1184,9 @@ impl App {
             Kind::Down | Kind::Up => {
                 let up = event.kind == Kind::Up;
                 let clicks = self.with(|_, s| {
+                    if flag {
+                        s.dragging = !up;
+                    }
                     if !up {
                         // Clicks close together in time and place count as double and triple clicks.
                         let (px, py, at, count) = s.click;
@@ -1196,10 +1202,16 @@ impl App {
                 self.with_pane(pane, |host| host.send_mouse_click_event(Some(&input::mouse(x, y, &event.modifiers, flag && !up)), button, up as _, clicks));
             }
             Kind::Move => {
-                // Slint reports moves with the button that is held.
-                self.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(x, y, &event.modifiers, flag)), 0));
+                // Slint does not say which button is held during a move.
+                let dragging = self.with(|_, s| s.dragging);
+                self.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(x, y, &event.modifiers, dragging)), 0));
             }
-            _ => {}
+            // The system took the pointer away, so the button never comes up.
+            _ => {
+                if self.with(|_, s| std::mem::take(&mut s.dragging)) {
+                    self.with_pane(pane, |host| host.send_mouse_click_event(Some(&input::mouse(x, y, &event.modifiers, false)), MouseButtonType::LEFT, 1, 1));
+                }
+            }
         }
     }
 
