@@ -35,6 +35,7 @@ const TILE_COLORS: [u32; 8] = [0xe5484d, 0x2563eb, 0x0e7c66, 0x7c3aed, 0xb45309,
 const SPACE_COLORS: [u32; 8] = [0xff5a36, 0x2563eb, 0x12a150, 0x8b5cf6, 0xf59e0b, 0xdb2777, 0x0f766e, 0x7c8291];
 /// How long a message at the bottom stays.
 const NOTICE_TIME: Duration = Duration::from_secs(5);
+const STOPPED: &str = "Stopped before it finished";
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -143,6 +144,8 @@ type MenuLine = (String, MenuAction);
 
 struct DownloadEntry {
     id: i32,
+    /// The tab it came from, or 0 after a restart.
+    tab: TabId,
     path: PathBuf,
     status: String,
     progress: f32,
@@ -174,6 +177,8 @@ pub struct State {
     pins: Vec<Pin>,
     editing: Option<Editing>,
     split: Option<TabId>,
+    /// Closed tabs whose downloads are not done. Chromium reports those through the browser.
+    downloading: Vec<(TabId, Browser)>,
     /// Browsers Chromium still has, including ones that are closing.
     live: usize,
     /// Tab drawn in each pane, and the pane sizes.
@@ -440,10 +445,30 @@ impl State {
             (tab.shown, tab.loading, tab.eager, tab.opened) = (false, false, false, false);
             engine::with_host(&browser, |host| host.close_browser(1));
             engine::forget(id);
+            // Nothing would report these any more.
+            for d in self.downloads.iter_mut().filter(|d| d.tab == id && matches!(d.state, DownloadState::Active | DownloadState::Paused)) {
+                engine::with_download(d.id as u32, |c| c.cancel());
+                (d.state, d.status) = (DownloadState::Failed, STOPPED.into());
+            }
         }
     }
 
+    fn is_downloading(&self, id: TabId) -> bool {
+        self.downloads.iter().any(|d| d.tab == id && matches!(d.state, DownloadState::Active | DownloadState::Paused))
+    }
+
     fn close(&mut self, id: TabId) {
+        if self.is_downloading(id)
+            && let Some(browser) = self.tab(id).and_then(|t| t.browser.take())
+        {
+            // The page itself goes, so it cannot play or run on unseen.
+            if let Some(frame) = browser.main_frame() {
+                frame.load_url(Some(&"about:blank".into()));
+            }
+            engine::with_host(&browser, |host| host.was_hidden(1));
+            engine::forget(id);
+            self.downloading.push((id, browser));
+        }
         self.put_to_sleep(id);
         self.questions.retain(|q| q.tab != id);
         if self.split == Some(id) {
@@ -805,7 +830,7 @@ impl App {
             .downloads
             .iter()
             .enumerate()
-            .map(|(i, d)| DownloadEntry { id: -(i as i32) - 1, path: d.path.clone(), status: d.status.clone(), progress: 1.0, state: DownloadState::Done })
+            .map(|(i, d)| DownloadEntry { id: -(i as i32) - 1, tab: 0, path: d.path.clone(), status: d.status.clone(), progress: 1.0, state: DownloadState::Done })
             .collect();
         let mut state = State {
             profile,
@@ -817,6 +842,7 @@ impl App {
             editing: None,
             split: None,
             live: 0,
+            downloading: Vec::new(),
             panes: [0; 2],
             sizes: [(0.0, 0.0); 2],
             page_focused: false,
@@ -902,6 +928,9 @@ impl App {
             s.save();
             let ids: Vec<_> = s.all_tabs().map(|t| t.id).collect();
             ids.into_iter().for_each(|id| s.put_to_sleep(id));
+            for (_, browser) in s.downloading.drain(..) {
+                engine::with_host(&browser, |host| host.close_browser(1));
+            }
             s.spaces.iter_mut().for_each(|space| space.context = None);
             (s.live, s.profile.clone())
         });
@@ -1032,6 +1061,7 @@ impl App {
         let parent = native_view(&window);
         let sizes = s.sizes;
         let contexts: Vec<_> = s.spaces.iter().map(|space| space.context.clone().filter(|_| space.ready)).collect();
+        let folders: Vec<_> = s.spaces.iter().map(|space| space.folder).collect();
         for space in 0..s.spaces.len() {
             let source = s.context_for(space);
             for tab in s.spaces[space].tabs.iter_mut().filter(|t| t.kind == PageKind::Web) {
@@ -1059,7 +1089,7 @@ impl App {
                 } else if (shown || tab.eager) && !tab.creating && tab.error.is_empty() && let Some(context) = &contexts[source] {
                     tab.view.set(size, scale);
                     (tab.creating, tab.loading) = (true, true);
-                    engine::create_browser(tab.id, &tab.url, tab.view.clone(), &mut context.clone(), parent);
+                    engine::create_browser(tab.id, folders[source], &tab.url, tab.view.clone(), &mut context.clone(), parent);
                 }
             }
         }
@@ -2397,10 +2427,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 DownloadState::Active => megabytes(d.received),
                 DownloadState::Paused => format!("Paused at {}", megabytes(d.received)),
                 DownloadState::Done => megabytes(d.received),
-                DownloadState::Failed => "Stopped before it finished".into(),
+                DownloadState::Failed => STOPPED.into(),
             };
             let progress = if d.total > 0 { d.received as f32 / d.total as f32 } else { 0.0 };
-            let entry = DownloadEntry { id, path: d.path, status, progress, state: d.state };
+            let entry = DownloadEntry { id, tab: d.tab, path: d.path, status, progress, state: d.state };
             match s.downloads.iter_mut().find(|e| e.id == id) {
                 Some(old) => *old = entry,
                 None => {
@@ -2411,6 +2441,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 }
             }
             s.dirty = true;
+            if !s.is_downloading(d.tab) {
+                for (_, browser) in s.downloading.extract_if(.., |(tab, _)| *tab == d.tab) {
+                    engine::with_host(&browser, |host| host.close_browser(1));
+                }
+            }
         }
         Event::Evaluated { tab: id, id: READ_PROGRESS, value } => {
             let Some(url) = s.tab(id).map(|t| t.url.clone()) else { return };

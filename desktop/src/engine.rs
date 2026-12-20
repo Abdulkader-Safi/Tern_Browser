@@ -76,6 +76,8 @@ pub struct Menu {
 
 pub struct Download {
     pub id: u32,
+    /// The tab it came from.
+    pub tab: TabId,
     pub path: PathBuf,
     pub received: i64,
     pub total: i64,
@@ -194,6 +196,10 @@ fn pump() {
     schedule(33);
     do_message_loop_work();
     PUMPING.set(false);
+    // A dialog of the system runs its own loop in there, and can use up the timer that was set.
+    if !PUMP.with(Timer::running) {
+        schedule(0);
+    }
     let events = std::mem::take(&mut *QUEUE.lock().unwrap());
     if let Some(sink) = SINK.with_borrow(Clone::clone) {
         events.into_iter().for_each(|event| sink(event));
@@ -351,15 +357,15 @@ pub fn next_tab() -> TabId {
     NEXT.get()
 }
 
-fn new_client(tab: TabId, view: Arc<View>) -> Client {
+fn new_client(tab: TabId, space: usize, view: Arc<View>) -> Client {
     TernClient::new(
         RenderEvents::new(tab, view.clone()),
         LoadEvents::new(tab),
         DisplayEvents::new(tab),
         FindEvents::new(tab),
-        LifeEvents::new(tab, view),
+        LifeEvents::new(tab, space, view),
         Requests::new(tab, Resources::new(tab, String::new())),
-        DownloadEvents::new(),
+        DownloadEvents::new(tab, space),
         Permissions::new(tab),
         Menus::new(tab),
         Keys::new(tab),
@@ -370,10 +376,10 @@ fn page_settings() -> BrowserSettings {
     BrowserSettings { windowless_frame_rate: 60, background_color: 0xFFFF_FFFF, ..Default::default() }
 }
 
-/// Opens a page. The browser arrives later, in `Event::Created`.
-pub fn create_browser(tab: TabId, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
+/// Opens a page. The browser arrives later, in `Event::Created`. `space` is the folder `context` belongs to.
+pub fn create_browser(tab: TabId, space: usize, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
     let window = WindowInfo::default().set_as_windowless(parent);
-    browser_host_create_browser(Some(&window), Some(&mut new_client(tab, view)), Some(&url.into()), Some(&page_settings()), None, Some(context));
+    browser_host_create_browser(Some(&window), Some(&mut new_client(tab, space, view)), Some(&url.into()), Some(&page_settings()), None, Some(context));
 }
 
 pub fn with_host(browser: &Browser, f: impl FnOnce(BrowserHost)) {
@@ -632,6 +638,7 @@ wrap_download_image_callback! {
 wrap_life_span_handler! {
     struct LifeEvents {
         tab: TabId,
+        space: usize,
         view: Arc<View>,
     }
 
@@ -664,7 +671,7 @@ wrap_life_span_handler! {
             });
             let parent = window.parent_view;
             *window = WindowInfo::default().set_as_windowless(parent.cast());
-            *client = Some(new_client(tab, view.clone()));
+            *client = Some(new_client(tab, self.space, view.clone()));
             *settings = page_settings();
             send(Event::OpenWindow { from: self.tab, tab, view, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
             0
@@ -810,7 +817,10 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
 }
 
 wrap_download_handler! {
-    struct DownloadEvents;
+    struct DownloadEvents {
+        tab: TabId,
+        space: usize,
+    }
 
     impl DownloadHandler {
         fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> c_int {
@@ -832,7 +842,9 @@ wrap_download_handler! {
             if path.as_os_str().is_empty() {
                 return;
             }
-            let id = item.id();
+            // Chromium counts from 1 again in every Space.
+            // ponytail: a million downloads per Space, then the numbers meet.
+            let id = self.space as u32 * 1_000_000 + item.id();
             let state = if item.is_complete() == 1 {
                 DownloadState::Done
             } else if item.is_canceled() == 1 || item.is_interrupted() == 1 {
@@ -846,7 +858,7 @@ wrap_download_handler! {
                 (DownloadState::Active | DownloadState::Paused, Some(callback)) => drop(all.insert(id, callback.clone())),
                 _ => drop(all.remove(&id)),
             });
-            send(Event::Download(Download { id, path, received: item.received_bytes(), total: item.total_bytes(), speed: item.current_speed(), state }));
+            send(Event::Download(Download { id, tab: self.tab, path, received: item.received_bytes(), total: item.total_bytes(), speed: item.current_speed(), state }));
         }
     }
 }
