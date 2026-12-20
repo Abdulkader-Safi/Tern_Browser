@@ -2,7 +2,7 @@
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{DefinedClass, define_class, extern_methods, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
-use objc2_app_kit::{NSApplication, NSEvent};
+use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -68,6 +68,17 @@ pub fn make_invisible(view: *mut std::ffi::c_void) {
         if let Some(window) = window {
             let _: () = msg_send![&*window, setAlphaValue: 0.0f64];
             let _: () = msg_send![&*window, setIgnoresMouseEvents: true];
+        }
+    }
+}
+
+/// Puts the window of the first view in the place of the second one's.
+pub fn cover(view: *mut std::ffi::c_void, over: *mut std::ffi::c_void) {
+    // SAFETY: both are views of windows that are still open, or null.
+    unsafe {
+        let window = |view: *mut std::ffi::c_void| -> Option<Retained<NSWindow>> { msg_send![view.cast::<AnyObject>().as_ref()?, window] };
+        if let (Some(window), Some(over)) = (window(view), window(over)) {
+            window.setFrame_display(over.frame(), false);
         }
     }
 }

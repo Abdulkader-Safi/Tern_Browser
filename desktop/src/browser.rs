@@ -105,8 +105,6 @@ enum Step {
     Popup,
     /// The button has no popup, so its background part was told.
     Told,
-    /// Not a press: on a page of the extension, to have it remove itself.
-    Remove,
 }
 
 /// The button of an extension was pressed.
@@ -226,8 +224,6 @@ pub struct State {
     icons: HashMap<String, Image>,
     /// At most one. It stays after the popup closes only if there was none.
     press: Option<Press>,
-    /// An extension that has to be on before it can be removed.
-    removing: String,
     find_text: String,
     /// A page from "Continue reading" that is on its way.
     resume: String,
@@ -750,30 +746,12 @@ impl State {
             engine::evaluate(page, &browser, 0, "0");
             engine::tell(&browser, None, PRESS_TARGET, "Target.getTargetInfo", serde_json::json!({}));
         }
-        self.start_press(id, extensions::BRIDGE, Step::Bridge, target, window);
-    }
-
-    /// Chromium would ask in a window that nobody sees, unless the extension itself wants to go.
-    fn remove_extension(&mut self, id: &str, window: cef::sys::cef_window_handle_t) {
-        self.end_press();
-        let on = self.source().extensions.iter().flatten().any(|e| e.id == id && e.on);
-        self.removing.clear();
-        if on {
-            self.start_press(id, id, Step::Remove, None, window);
-        } else {
-            // It has no pages while it is off. `Event::Extensions` comes back here.
-            self.removing = id.into();
-            extensions::set_on(self.source().folder, id, true);
-        }
-    }
-
-    fn start_press(&mut self, id: &str, host: &str, step: Step, target: Option<String>, window: cef::sys::cef_window_handle_t) {
         let Some(mut context) = self.source().context.clone() else { return };
         let folder = self.source().folder;
-        let url = format!("chrome-extension://{host}/manifest.json");
+        let url = format!("chrome-extension://{}/manifest.json", extensions::BRIDGE);
         let tab = Tab { zoom: 1.0, creating: true, view: View::new(POPUP_SIZE, 1.0), ..self.new_tab(PageKind::Web, &url, "") };
         engine::create_browser(tab.id, folder, &url, tab.view.clone(), &mut context, window);
-        self.press = Some(Press { id: id.into(), step, tab, target, numbers: Vec::new(), worker: String::new(), no_popup: false });
+        self.press = Some(Press { id: id.into(), step: Step::Bridge, tab, target, numbers: Vec::new(), worker: String::new(), no_popup: false });
     }
 
     fn end_press(&mut self) {
@@ -810,7 +788,6 @@ impl State {
                 engine::evaluate(tab, &browser, PRESS_POPUP, &script);
                 press.step = Step::Told;
             }
-            Step::Remove => engine::evaluate(tab, &browser, 0, "chrome.management.uninstallSelf()"),
             Step::Told if press.no_popup && !press.worker.is_empty() => {
                 press.no_popup = false;
                 let script = format!("chrome.tabs.get({}).catch(() => undefined).then(tab => chrome.action.onClicked.dispatch(tab && {{...tab, active: true}}))", press.numbers[0]);
@@ -1013,7 +990,6 @@ impl App {
             closed: Vec::new(),
             icons: HashMap::new(),
             press: None,
-            removing: String::new(),
             find_text: String::new(),
             resume: String::new(),
             actions: Vec::new(),
@@ -2316,7 +2292,7 @@ impl App {
     }
 
     fn setting_button(&self, key: &str) {
-        let dangerous = matches!(key, "clear-data" | "reset-settings" | "delete-data") || key.starts_with("ext-");
+        let dangerous = matches!(key, "clear-data" | "reset-settings" | "delete-data");
         if dangerous {
             let (before, at) = self.with(|_, s| std::mem::replace(&mut s.armed, (key.into(), std::time::Instant::now())));
             // Only while the notice that asks for it is on screen.
@@ -2329,8 +2305,8 @@ impl App {
             "import" => self.import(0),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             _ if key.starts_with("ext-") => {
-                let window = native_view(&self.window.unwrap());
-                self.change(|_, s| s.remove_extension(&key[4..], window));
+                let over = native_view(&self.window.unwrap());
+                extensions::remove(self.with(|_, s| s.source().folder), &key[4..], over);
             }
             "licenses" => self.navigate("chrome://credits/", true),
             "new-space" => self.command("new-space"),
@@ -2761,14 +2737,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::HelperOpened => s.live += 1,
         Event::Extensions(folder, list) => {
             let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
-            let ready = list.iter().any(|e| e.id == s.removing && e.on);
             let before = space.extensions.replace(list);
             let new = before.and_then(|old| space.extensions.iter().flatten().find(|e| !old.iter().any(|o| o.id == e.id)).map(|e| e.name.clone()));
             if let Some(name) = new {
                 notice(w, &format!("{name} was added. It is under the Extensions button."));
-            }
-            if ready && folder == s.source().folder {
-                s.remove_extension(&s.removing.clone(), native_view(w));
             }
             show_extensions(w, s);
         }

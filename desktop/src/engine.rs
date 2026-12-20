@@ -970,8 +970,13 @@ wrap_download_handler! {
         fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>) {
             let Some(item) = item else { return };
             // The store's file is gone once the extension is installed.
-            let host = shield::host_of(&CefString::from(&item.url()).to_string());
-            if CefString::from(&item.mime_type()).to_string() == "application/x-chrome-extension" && [".google.com", ".googleusercontent.com"].iter().any(|s| host.ends_with(s)) {
+            // Any other file of this kind is listed like every download.
+            let from = |url: CefStringUserfree, host: &str| CefString::from(&url).to_string().starts_with(&format!("https://{host}/"));
+            if CefString::from(&item.mime_type()).to_string() == "application/x-chrome-extension"
+                && page_of(self.tab).starts_with("https://chromewebstore.google.com/")
+                && from(item.original_url(), "clients2.google.com")
+                && (from(item.url(), "clients2.google.com") || from(item.url(), "clients2.googleusercontent.com"))
+            {
                 return;
             }
             let path = PathBuf::from(CefString::from(&item.full_path()).to_string());

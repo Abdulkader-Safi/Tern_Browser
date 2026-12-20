@@ -3,7 +3,7 @@
 //! Chromium's controls are on its own `chrome://extensions` page, which it only opens in a
 //! window of its own. So every Space with extensions has such a window, and it is never shown.
 
-use crate::engine::{Event, Pixels, send};
+use crate::engine::{Event, Pixels, send, tell};
 use cef::*;
 use std::{cell::RefCell, os::raw::c_int, path::Path};
 
@@ -79,6 +79,23 @@ pub fn set_on(folder: usize, id: &str, on: bool) {
     run(folder, &format!("chrome.management.setEnabled({id:?}, {on})"));
 }
 
+/// Chromium asks before it removes one. Its question belongs to the hidden window, so that comes
+/// up until there is an answer: see-through, and in the place of ours.
+// ponytail: only see-through on macOS. The other systems need their own way before Tern ships there.
+pub fn remove(folder: usize, id: &str, over: sys::cef_window_handle_t) {
+    let found = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).and_then(|h| Some((h.browser.clone()?, h.window.clone()?))));
+    let Some((browser, window)) = found else { return };
+    #[cfg(target_os = "macos")]
+    if let Some(host) = browser.host() {
+        crate::mac::make_invisible(host.window_handle());
+        crate::mac::cover(host.window_handle(), over.cast());
+    }
+    window.show();
+    let script = format!("chrome.management.uninstall({id:?}).catch(() => 0).then(() => console.log('{ANSWERED}'))");
+    // Chromium wants this to come from a click, and it did.
+    tell(&browser, None, 0, "Runtime.evaluate", serde_json::json!({"expression": script, "userGesture": true}));
+}
+
 /// Finds the numbers extensions know our tabs by. Runs in the bridge. The first one is the
 /// tab on screen, or 0. `target` is what DevTools calls that tab.
 pub fn tab_numbers(target: &str) -> String {
@@ -151,6 +168,7 @@ pub fn size_script() -> String {
 }
 
 const LIST: &str = "tern:extensions";
+const ANSWERED: &str = "tern:answered";
 
 /// Prints the list to the console, where `HelperDisplay` picks it up.
 fn list_script() -> String {
@@ -269,6 +287,11 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, message: Option<&CefString>, _source: Option<&CefString>, _line: c_int) -> c_int {
             let message = message.map(|m| m.to_string()).unwrap_or_default();
+            if message == ANSWERED {
+                let window = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == self.folder).and_then(|h| h.window.clone()));
+                window.inspect(|w| w.hide());
+                return 1;
+            }
             let Some(list) = message.strip_prefix(LIST) else { return 0 };
             send(Event::Extensions(self.folder, read_list(list)));
             1
