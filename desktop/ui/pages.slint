@@ -7,7 +7,7 @@ import { SettingsView } from "settings.slint";
 import { HistoryView } from "history.slint";
 
 // A page rendered by Chromium. Slint shows the picture and passes input back.
-component WebView inherits Rectangle {
+export component WebView inherits Rectangle {
     in property <Frame> frame;
     in property <int> pane;
     // Bumped by the window to move keyboard focus here.
@@ -19,7 +19,7 @@ component WebView inherits Rectangle {
     changed focus-request => { keys.focus(); }
     changed width => { Browser.resized(pane, self.width, self.height); }
     changed height => { Browser.resized(pane, self.width, self.height); }
-    init => { Browser.resized(pane, self.width, self.height); if (Browser.overlay == Overlay.none && !Browser.find-open) { keys.focus(); } }
+    init => { Browser.resized(pane, self.width, self.height); if (pane == 2 || (Browser.overlay == Overlay.none && !Browser.find-open)) { keys.focus(); } }
 
     Image {
         x: 0;
@@ -47,7 +47,7 @@ component WebView inherits Rectangle {
         mouse-cursor: root.cursors[Browser.cursor];
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
-                Browser.focused-pane = root.pane;
+                if (root.pane < 2) { Browser.focused-pane = root.pane; }
                 keys.focus();
             }
             Browser.pointer(root.pane, event, self.mouse-x, self.mouse-y);

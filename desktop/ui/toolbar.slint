@@ -136,7 +136,7 @@ export component Toolbar inherits Rectangle {
             alignment: center;
             IconButton { icon: Icons.download; label: "Downloads"; clicked => { Browser.toggle-overlay(Overlay.downloads); } }
         }
-        VerticalLayout { alignment: center; IconButton { icon: Icons.blocks; label: "Extensions"; clicked => { Browser.open-settings("extensions"); } } }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.blocks; label: "Extensions"; clicked => { Browser.command("extensions"); } } }
         VerticalLayout { alignment: center; IconButton { icon: Icons.user; label: "Account"; clicked => { Browser.open-settings("sync-devices"); } } }
         VerticalLayout { alignment: center; IconButton { icon: Icons.more; label: "Menu"; clicked => { Browser.toggle-overlay(Overlay.menu); } } }
     }

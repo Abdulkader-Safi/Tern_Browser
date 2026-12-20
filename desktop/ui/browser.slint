@@ -1,7 +1,7 @@
 import { IconSource } from "icons.slint";
 
 export enum PageKind { start, settings, history, web }
-export enum Overlay { none, command, shield, downloads, menu, spaces }
+export enum Overlay { none, command, shield, downloads, menu, spaces, extensions, extension }
 export enum SidebarMode { full, mini, hidden }
 
 export struct Tab {
@@ -85,6 +85,8 @@ export struct Download {
     active: bool,
     paused: bool,
 }
+
+export struct ExtensionItem { id: string, name: string, picture: image }
 
 export struct ShieldCounts { trackers: int, ads: int, fingerprint: int, banners: int }
 
@@ -201,6 +203,15 @@ export global Browser {
     callback accept(index: int, new-tab: bool);
 
     callback download-action(id: int);
+
+    // Extensions that are on in this Space.
+    in-out property <[ExtensionItem]> extensions;
+    callback press-extension(id: string);
+    // The popup of an extension, drawn by Chromium like a page. Pane 2.
+    in-out property <Frame> extension-frame;
+    in-out property <length> extension-width: 320px;
+    in-out property <length> extension-height: 200px;
+    callback extension-closed();
     callback find(text: string, forward: bool);
     callback close-find();
     callback finish-welcome(engine: int, shield: int, import: int);

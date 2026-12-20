@@ -4,7 +4,7 @@
 //! the browser's state. Handlers only queue an `Event`, and the queue is delivered
 //! once Chromium has finished its turn.
 
-use crate::shield::{self, Kind};
+use crate::{extensions, shield::{self, Kind}};
 use cef::{args::Args, *};
 use slint::{Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::{
@@ -61,6 +61,16 @@ pub enum Event {
     Playing(TabId),
     Menu(Menu),
     Fullscreen(TabId, bool),
+    /// The background part of an extension started. With the DevTools session to reach it.
+    Worker(TabId, String),
+    /// The content of an extension's popup wants to be this big.
+    Grown(TabId, f32, f32),
+    /// Everything installed in a Space's folder.
+    Extensions(usize, Vec<extensions::Extension>),
+    /// An extension opened a tab in the Space with this folder.
+    ExtensionTab(usize, String),
+    /// A browser that is not a tab. `Closed` comes for it too, with tab 0.
+    HelperOpened,
 }
 
 /// What was under the pointer on a right click. Empty text means there was none.
@@ -137,6 +147,7 @@ fn text(s: Option<&CefString>) -> String {
 /// Starts Chromium. `sink` receives every event on the UI thread.
 pub fn start(profile: &Path, args: &Args, sink: Sink) -> Result<(), &'static str> {
     SINK.set(Some(sink));
+    BRIDGE_FOLDER.set(extensions::write_bridge(profile).ok());
     let settings = Settings {
         windowless_rendering_enabled: 1,
         external_message_pump: 1,
@@ -212,6 +223,8 @@ fn path_string(path: &Path) -> CefString {
     path.to_string_lossy().as_ref().into()
 }
 
+thread_local!(static BRIDGE_FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) });
+
 wrap_app! {
     struct TernApp;
 
@@ -222,6 +235,13 @@ wrap_app! {
                 line.append_switch(Some(&"no-startup-window".into()));
                 // Chrome's own sign-in box cannot be drawn off screen. Without it, `SignIn` is sent.
                 line.append_switch(Some(&"disable-chrome-login-prompt".into()));
+                // For the tabs extensions ask about. See `extensions::tab_numbers`.
+                if let Some(folder) = BRIDGE_FOLDER.with_borrow(Clone::clone) {
+                    let name = CefString::from("load-extension");
+                    let already = CefString::from(&line.switch_value(Some(&name))).to_string();
+                    let all = format!("{already},{}", folder.display());
+                    line.append_switch_with_value(Some(&name), Some(&all.trim_start_matches(',').into()));
+                }
                 // Tern upgrades to HTTPS itself and shows its own page when that fails.
                 // Chromium's version ends in a warning page that cannot be used off screen.
                 // The last switch wins, so keep what CEF already turned off.
@@ -246,6 +266,11 @@ wrap_browser_process_handler! {
     struct TernProcess;
 
     impl BrowserProcessHandler {
+        // For windows Chromium opens on its own, which it does for extensions.
+        fn default_client(&self) -> Option<Client> {
+            Some(extensions::Strays::new())
+        }
+
         // Runs on any thread.
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
             let _ = slint::invoke_from_event_loop(move || schedule(delay_ms));
@@ -391,6 +416,23 @@ pub fn with_host(browser: &Browser, f: impl FnOnce(BrowserHost)) {
     }
 }
 
+/// Chromium ignores a message whose number is not higher than the one before.
+fn next_message() -> i32 {
+    thread_local!(static SENT: Cell<i32> = const { Cell::new(0) });
+    SENT.set(SENT.get() + 10);
+    SENT.get()
+}
+
+/// Sends one DevTools message, to the page or to a worker it can reach. The answer comes
+/// back as `Event::Evaluated` like the one of `evaluate`, which must have run in this tab before.
+pub fn tell(browser: &Browser, session: Option<&str>, id: i32, method: &str, params: serde_json::Value) {
+    let mut message = serde_json::json!({"id": next_message() + id, "method": method, "params": params});
+    if let Some(session) = session {
+        message["sessionId"] = session.into();
+    }
+    with_host(browser, |host| _ = host.send_dev_tools_message(Some(message.to_string().as_bytes())));
+}
+
 /// Runs `script` in the page. The result comes back as `Event::Evaluated` with the same `id`, 0 to 9.
 pub fn evaluate(tab: TabId, browser: &Browser, id: i32, script: &str) {
     let Some(host) = browser.host() else { return };
@@ -400,10 +442,8 @@ pub fn evaluate(tab: TabId, browser: &Browser, id: i32, script: &str) {
     if let Some(mut params) = dictionary_value_create() {
         params.set_string(Some(&"expression".into()), Some(&script.into()));
         params.set_bool(Some(&"returnByValue".into()), 1);
-        // Chromium ignores a message whose number is not higher than the one before.
-        thread_local!(static SENT: Cell<i32> = const { Cell::new(0) });
-        SENT.set(SENT.get() + 10);
-        host.execute_dev_tools_method(SENT.get() + id, Some(&"Runtime.evaluate".into()), Some(&mut params));
+        params.set_bool(Some(&"awaitPromise".into()), 1);
+        host.execute_dev_tools_method(next_message() + id, Some(&"Runtime.evaluate".into()), Some(&mut params));
     }
 }
 
@@ -470,8 +510,18 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: c_int, success: c_int, result: Option<&[u8]>) {
             let value = result.filter(|_| success == 1).and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok());
-            let value = value.and_then(|v| v.pointer("/result/value").cloned()).unwrap_or_default();
+            let value = value.and_then(|v| v.pointer("/result/value").or(v.pointer("/targetInfo/targetId")).cloned()).unwrap_or_default();
             send(Event::Evaluated { tab: self.tab, id: message_id % 10, value });
+        }
+
+        fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
+            if text(method) != "Target.attachedToTarget" {
+                return;
+            }
+            let params: serde_json::Value = params.and_then(|p| serde_json::from_slice(p).ok()).unwrap_or_default();
+            if params["targetInfo"]["type"] == "service_worker" && let Some(session) = params["sessionId"].as_str() {
+                send(Event::Worker(self.tab, session.into()));
+            }
         }
     }
 }
@@ -618,11 +668,15 @@ wrap_display_handler! {
         }
 
         fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, message: Option<&CefString>, _source: Option<&CefString>, _line: c_int) -> c_int {
-            let playing = text(message) == PLAYING;
-            if playing {
+            let message = text(message);
+            if message == PLAYING {
                 send(Event::Playing(self.tab));
+            } else if let Some((width, height)) = message.strip_prefix(extensions::SIZE).and_then(|size| size.split_once(' ')) {
+                send(Event::Grown(self.tab, width.parse().unwrap_or(0.0), height.parse().unwrap_or(0.0)));
+            } else {
+                return 0;
             }
-            playing as _
+            1
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -859,7 +913,8 @@ wrap_resource_request_handler! {
                 }
             } else {
                 let page = if self.worker.is_empty() { page_of(self.tab) } else { self.worker.clone() };
-                if let Some(kind) = shield::check(&page, &url, resource_name(request.resource_type()), &method) {
+                // An extension was chosen by the user, and its requests are not those of a site.
+                if !page.starts_with("chrome-extension:") && let Some(kind) = shield::check(&page, &url, resource_name(request.resource_type()), &method) {
                     send(Event::Blocked(self.tab, kind));
                     return ReturnValue::CANCEL;
                 }
@@ -914,6 +969,11 @@ wrap_download_handler! {
 
         fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>) {
             let Some(item) = item else { return };
+            // The store's file is gone once the extension is installed.
+            let host = shield::host_of(&CefString::from(&item.url()).to_string());
+            if CefString::from(&item.mime_type()).to_string() == "application/x-chrome-extension" && [".google.com", ".googleusercontent.com"].iter().any(|s| host.ends_with(s)) {
+                return;
+            }
             let path = PathBuf::from(CefString::from(&item.full_path()).to_string());
             if path.as_os_str().is_empty() {
                 return;

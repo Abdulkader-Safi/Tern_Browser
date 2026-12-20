@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons, IconSource } from "icons.slint";
+import { WebView } from "pages.slint";
 import { Browser, Overlay, Hit, Download } from "browser.slint";
 import { Settings } from "settings-data.slint";
 import { Label, SmallLabel, Eyebrow, Icon, IconButton, Press, Kbd, Favicon, LinkText, Toggle, Divider, Panel, MenuItem, Button, ButtonKind, Field } from "components.slint";
@@ -321,6 +322,61 @@ export component ShieldPanel inherits Panel {
                 }
             }
         }
+    }
+}
+
+export component ExtensionsPanel inherits Panel {
+    width: 300px;
+    height: column.preferred-height;
+    clip: true;
+    column := VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 10px;
+            padding-left: 18px;
+            padding-right: 18px;
+            Label { text: "Extensions"; font-size: 15px; lh: 22px; font-weight: 600; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; LinkText { text: "Manage"; clicked => { Browser.open-settings("extensions"); } } }
+        }
+        ScrollView {
+            height: min(list.preferred-height, 400px);
+            content-width: self.width;
+            list := VerticalLayout {
+                padding: 8px;
+                padding-top: 0px;
+                alignment: start;
+                if Browser.extensions.length == 0: HorizontalLayout {
+                    padding: 10px;
+                    Label { text: "No extensions are on in this Space. Manage has a link to the store."; color: Theme.text-muted; wrap: word-wrap; }
+                }
+                for item in Browser.extensions: Rectangle {
+                    height: 40px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 12px;
+                        VerticalLayout { alignment: center; Image { width: 20px; height: 20px; source: item.picture; } }
+                        Label { text: item.name; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+                    }
+                    Press { radius: 8px; label: item.name; clicked => { Browser.press-extension(item.id); } }
+                }
+            }
+        }
+    }
+}
+
+export component ExtensionPopup inherits Panel {
+    width: Browser.extension-width + 2px;
+    height: Browser.extension-height + 2px;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: 13px;
+        clip: true;
+        WebView { pane: 2; frame: Browser.extension-frame; }
     }
 }
 

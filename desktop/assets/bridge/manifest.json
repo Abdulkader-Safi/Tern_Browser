@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Tern",
+  "version": "1.0",
+  "description": "Tells Tern which tab has which number, so extensions can be told about its tabs.",
+  "permissions": [
+    "debugger"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuHqd0RQSjk51TdVMBu6gDy8rfu8xA3+Y7SLCK+idjAuj7uqEohcg7898Eu6Y16rx4ttf3HE8sKX/jsIsDB/Fo4YnMUUDQ/chcJStUDnVUeZJELWKahDLRkdFMGJ1SwnjHbTFOiPVN287mUS4bfk4Z+RcH/rql+M/VR1uPM0/8NKh7w5GvhYBVsDxiY+OYJDdqDhYoTKzQhlfhOhDJHgwuuaJ+l2L2HrQfwkLVUKfeBW/3WTA2vXkzOGaEtECV4IGdv7/7u3ZQ82IKz6piETB2UaQ68MpqhSG9TS5k0Z7eUl3k/YJqWsF37KUGU2QGwSyGfKlYf8obgxMm++93efjBwIDAQAB"
+}

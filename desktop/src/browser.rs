@@ -1,9 +1,10 @@
 //! Tabs, Spaces and everything the buttons do.
 
 use crate::{
-    AppWindow, Browser as Ui, Choice, Dialog, Download, HistoryRow, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
+    AppWindow, Browser as Ui, Choice, Dialog, Download, ExtensionItem, HistoryRow, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
     SidebarMode, Site, Space, Tab as UiTab, Theme,
     engine::{self, DownloadState, Event, TabId, View, input},
+    extensions::{self, Extension},
     search, settings,
     shield::{self, Kind},
     store::{self, Page, Pin, SavedDownload, SavedSpace, Store, now},
@@ -41,6 +42,11 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 const READ_PROGRESS: i32 = 1;
+const PRESS_TARGET: i32 = 5;
+const PRESS_NUMBERS: i32 = 6;
+const PRESS_POPUP: i32 = 7;
+/// The biggest popup an extension can have. The same as in Chrome.
+const POPUP_SIZE: (f32, f32) = (800.0, 600.0);
 /// How far down a long page the reader is. Short pages always give 0.
 const PROGRESS_SCRIPT: &str = "(()=>{const d=document.scrollingElement,m=d?d.scrollHeight-innerHeight:0;return m>600&&document.body.textContent.length>4000?d.scrollTop/m:0})()";
 
@@ -84,6 +90,35 @@ struct SpaceTabs {
     ready: bool,
     tabs: Vec<Tab>,
     active: TabId,
+    /// `None` until Chromium has sent the list.
+    extensions: Option<Vec<Extension>>,
+}
+
+/// Where a press on an extension's button is. The same browser goes through all of these.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    /// On the page of our bridge, to learn the numbers of the tabs.
+    Bridge,
+    /// On a page of the extension, to learn what its button does.
+    Extension,
+    /// Showing the popup.
+    Popup,
+    /// The button has no popup, so its background part was told.
+    Told,
+    /// Not a press: on a page of the extension, to have it remove itself.
+    Remove,
+}
+
+/// The button of an extension was pressed.
+struct Press {
+    id: String,
+    step: Step,
+    tab: Tab,
+    /// What DevTools calls the tab on screen. Empty if it is not a web page, `None` until known.
+    target: Option<String>,
+    numbers: Vec<i64>,
+    worker: String,
+    no_popup: bool,
 }
 
 #[derive(Clone)]
@@ -189,6 +224,10 @@ pub struct State {
     closed: Vec<Page>,
     /// Site icons seen since Tern started, by host.
     icons: HashMap<String, Image>,
+    /// At most one. It stays after the popup closes only if there was none.
+    press: Option<Press>,
+    /// An extension that has to be on before it can be removed.
+    removing: String,
     find_text: String,
     /// A page from "Continue reading" that is on its way.
     resume: String,
@@ -256,7 +295,7 @@ fn load_icons(profile: &Path, known: HashSet<String>) {
     });
 }
 
-fn read_icon(bytes: &[u8]) -> Option<engine::Pixels> {
+pub fn read_icon(bytes: &[u8]) -> Option<engine::Pixels> {
     let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     let mut pixels = engine::Pixels::clone_from_slice(&rgba, rgba.width(), rgba.height());
     for p in pixels.make_mut_slice() {
@@ -284,6 +323,31 @@ fn show_pinned(w: &AppWindow, s: &State) {
     };
     let ui = w.global::<Ui>();
     update(ui.get_pinned(), s.pins.iter().map(site).collect(), |m| ui.set_pinned(m));
+}
+
+fn notice(w: &AppWindow, text: &str) {
+    w.global::<Ui>().set_notice(text.into());
+    let (window, text) = (w.as_weak(), SharedString::from(text));
+    Timer::single_shot(NOTICE_TIME, move || {
+        if let Some(w) = window.upgrade()
+            && w.global::<Ui>().get_notice() == text
+        {
+            w.global::<Ui>().set_notice("".into());
+        }
+    });
+}
+
+/// The panel lists what can be used, the settings page everything.
+fn show_extensions(w: &AppWindow, s: &State) {
+    let ui = w.global::<Ui>();
+    let all = s.source().extensions.as_deref().unwrap_or_default();
+    let item = |e: &Extension| ExtensionItem {
+        id: e.id.as_str().into(),
+        name: e.name.as_str().into(),
+        picture: e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default(),
+    };
+    ui.set_extensions(model(all.iter().filter(|e| e.on).map(item).collect()));
+    settings::show_extensions(w, all);
 }
 
 fn show_spaces(w: &AppWindow, s: &State) {
@@ -334,7 +398,7 @@ impl State {
     }
 
     fn all_tabs(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.spaces.iter_mut().flat_map(|s| &mut s.tabs)
+        self.spaces.iter_mut().flat_map(|s| &mut s.tabs).chain(self.press.iter_mut().map(|p| &mut p.tab))
     }
 
     fn tab(&mut self, id: TabId) -> Option<&mut Tab> {
@@ -662,6 +726,101 @@ impl State {
         self.spaces.iter().position(|sp| sp.tabs.iter().any(|t| t.id == id))
     }
 
+    /// The Space whose cookies and extensions are used in this one.
+    fn source(&self) -> &SpaceTabs {
+        &self.spaces[self.context_for(self.space)]
+    }
+
+    fn watch_extensions(&mut self, space: usize) {
+        let space = &mut self.spaces[space];
+        if let Some(context) = space.context.as_mut().filter(|_| space.ready) {
+            extensions::watch(space.folder, context);
+        }
+    }
+
+    /// Opens what an extension wants to happen when its button is pressed. `advance_press` goes on.
+    fn press_extension(&mut self, id: &str, window: cef::sys::cef_window_handle_t) {
+        self.end_press();
+        let page = self.panes[0];
+        let page = if self.focused != 0 && self.panes.contains(&self.focused) { self.focused } else { page };
+        let mut target = Some(String::new());
+        if let Some(browser) = self.tab(page).filter(|t| shield::is_web(&t.url)).and_then(|t| t.browser.clone()) {
+            target = None;
+            // The first one makes sure the answer to the second arrives.
+            engine::evaluate(page, &browser, 0, "0");
+            engine::tell(&browser, None, PRESS_TARGET, "Target.getTargetInfo", serde_json::json!({}));
+        }
+        self.start_press(id, extensions::BRIDGE, Step::Bridge, target, window);
+    }
+
+    /// Chromium would ask in a window that nobody sees, unless the extension itself wants to go.
+    fn remove_extension(&mut self, id: &str, window: cef::sys::cef_window_handle_t) {
+        self.end_press();
+        let on = self.source().extensions.iter().flatten().any(|e| e.id == id && e.on);
+        self.removing.clear();
+        if on {
+            self.start_press(id, id, Step::Remove, None, window);
+        } else {
+            // It has no pages while it is off. `Event::Extensions` comes back here.
+            self.removing = id.into();
+            extensions::set_on(self.source().folder, id, true);
+        }
+    }
+
+    fn start_press(&mut self, id: &str, host: &str, step: Step, target: Option<String>, window: cef::sys::cef_window_handle_t) {
+        let Some(mut context) = self.source().context.clone() else { return };
+        let folder = self.source().folder;
+        let url = format!("chrome-extension://{host}/manifest.json");
+        let tab = Tab { zoom: 1.0, creating: true, view: View::new(POPUP_SIZE, 1.0), ..self.new_tab(PageKind::Web, &url, "") };
+        engine::create_browser(tab.id, folder, &url, tab.view.clone(), &mut context, window);
+        self.press = Some(Press { id: id.into(), step, tab, target, numbers: Vec::new(), worker: String::new(), no_popup: false });
+    }
+
+    fn end_press(&mut self) {
+        if let Some(press) = &self.press {
+            let id = press.tab.id;
+            self.put_to_sleep(id);
+            self.press = None;
+        }
+    }
+
+    /// Takes the next step once everything it needs has arrived.
+    fn advance_press(&mut self) {
+        let Some(press) = &mut self.press else { return };
+        let Some(browser) = press.tab.browser.clone().filter(|_| !press.tab.loading && press.tab.opened) else { return };
+        let (tab, home) = (press.tab.id, format!("chrome-extension://{}/", press.id));
+        let go = |url: &str| if let Some(frame) = browser.main_frame() { frame.load_url(Some(&url.into())) };
+        match press.step {
+            Step::Bridge if let Some(target) = &press.target => {
+                if press.numbers.is_empty() {
+                    return engine::evaluate(tab, &browser, PRESS_NUMBERS, &extensions::tab_numbers(target));
+                }
+                let source = extensions::tabs_script(&press.numbers);
+                engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
+                engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source + ";" + &extensions::size_script()}));
+                (press.step, press.tab.loading) = (Step::Extension, true);
+                go(&format!("{home}manifest.json"));
+            }
+            Step::Extension if press.tab.url.starts_with(&home) => {
+                // The background part sleeps most of the time.
+                engine::tell(&browser, None, 0, "ServiceWorker.enable", serde_json::json!({}));
+                engine::tell(&browser, None, 0, "ServiceWorker.startWorker", serde_json::json!({"scopeURL": home}));
+                engine::tell(&browser, None, 0, "Target.setAutoAttach", serde_json::json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}));
+                let script = format!("chrome.action ? chrome.action.getPopup({{tabId: {} || undefined}}) : ''", press.numbers[0]);
+                engine::evaluate(tab, &browser, PRESS_POPUP, &script);
+                press.step = Step::Told;
+            }
+            Step::Remove => engine::evaluate(tab, &browser, 0, "chrome.management.uninstallSelf()"),
+            Step::Told if press.no_popup && !press.worker.is_empty() => {
+                press.no_popup = false;
+                let script = format!("chrome.tabs.get({}).catch(() => undefined).then(tab => chrome.action.onClicked.dispatch(tab && {{...tab, active: true}}))", press.numbers[0]);
+                let params = serde_json::json!({"expression": script, "userGesture": true});
+                engine::tell(&browser, Some(&press.worker), 0, "Runtime.evaluate", params);
+            }
+            _ => {}
+        }
+    }
+
     /// Opens `url` next to the tab it came from, without switching to it.
     fn open_behind(&mut self, url: &str) {
         let tab = Tab { eager: true, ..self.new_tab(PageKind::Web, url, &shield::host_of(url)) };
@@ -675,7 +834,7 @@ impl State {
 
     fn add_space(&mut self, name: String, tint: u32) {
         let folder = self.spaces.iter().map(|s| s.folder).chain(self.store.trash.iter().copied()).max().map_or(0, |n| n + 1);
-        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0 });
+        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None });
         self.create_context(self.spaces.len() - 1);
         self.dirty = true;
     }
@@ -691,6 +850,7 @@ impl State {
         }
         let gone = self.spaces.remove(at);
         gone.clear_cookies();
+        extensions::unwatch(Some(gone.folder));
         self.store.trash.push(gone.folder);
         if self.space > at || self.space == self.spaces.len() {
             self.space -= 1;
@@ -852,6 +1012,8 @@ impl App {
             focused: 0,
             closed: Vec::new(),
             icons: HashMap::new(),
+            press: None,
+            removing: String::new(),
             find_text: String::new(),
             resume: String::new(),
             actions: Vec::new(),
@@ -935,6 +1097,7 @@ impl App {
             for (_, browser) in s.downloading.drain(..) {
                 engine::with_host(&browser, |host| host.close_browser(1));
             }
+            extensions::unwatch(None);
             s.spaces.iter_mut().for_each(|space| space.context = None);
             (s.live, s.profile.clone())
         });
@@ -998,9 +1161,14 @@ impl App {
     }
 
     fn show_frame(&self, tab: TabId, change: impl FnOnce(&mut Frame)) {
-        let Some(pane) = self.state.borrow().panes.iter().position(|&t| t == tab) else { return };
         let window = self.window.unwrap();
         let ui = window.global::<Ui>();
+        if self.state.borrow().press.as_ref().is_some_and(|p| p.tab.id == tab) {
+            let mut frame = ui.get_extension_frame();
+            change(&mut frame);
+            return ui.set_extension_frame(frame);
+        }
+        let Some(pane) = self.state.borrow().panes.iter().position(|&t| t == tab) else { return };
         let mut frame = if pane == 0 { ui.get_left() } else { ui.get_right() };
         change(&mut frame);
         if pane == 0 { ui.set_left(frame) } else { ui.set_right(frame) }
@@ -1106,7 +1274,8 @@ impl App {
             }
         }
 
-        let focused = if !s.page_focused { 0 } else if ui.get_focused_pane() == 1 && panes[1] != 0 { panes[1] } else { panes[0] };
+        let popup = s.press.as_ref().filter(|p| p.step == Step::Popup).map(|p| p.tab.id);
+        let focused = if let Some(id) = popup { id } else if !s.page_focused { 0 } else if ui.get_focused_pane() == 1 && panes[1] != 0 { panes[1] } else { panes[0] };
         if focused != s.focused {
             for (id, on) in [(s.focused, 0), (focused, 1)] {
                 if let Some(browser) = s.tab(id).and_then(|t| t.browser.clone()) {
@@ -1124,6 +1293,9 @@ impl App {
         ui.set_split(s.split.and_then(|id| s.index_of(id)).map_or(-1, |i| i as i32));
         if s.split.is_none() {
             ui.set_focused_pane(0);
+        }
+        if ui.get_space() != s.space as i32 {
+            show_extensions(&window, s);
         }
         ui.set_space(s.space as i32);
         let today = now() - now() % DAY;
@@ -1287,6 +1459,12 @@ impl App {
         on!(on_query_changed, |app| app.show_hits());
         on!(on_accept, |app, i, new_tab| app.accept(i, new_tab));
         on!(on_download_action, |app, id| app.download_action(id));
+        on!(on_press_extension, |app, id| {
+            let window = native_view(&app.window.unwrap());
+            app.window.unwrap().global::<Ui>().set_overlay(Overlay::None);
+            app.change(|_, s| s.press_extension(&id, window));
+        });
+        on!(on_extension_closed, |app| app.change(|_, s| if s.press.as_ref().is_some_and(|p| p.step == Step::Popup) { s.end_press() }));
         on!(on_find, |app, text, forward| app.find(&text, forward));
         on!(on_close_find, |app| {
             app.with_page(|b| engine::with_host(b, |h| h.stop_finding(1)));
@@ -1313,7 +1491,9 @@ impl App {
         }));
 
         on!(on_resized, |app, pane, width, height| app.change(|_, s| {
-            s.sizes[pane as usize] = (width, height);
+            // A popup says itself how big it is.
+            let Some(size) = s.sizes.get_mut(pane as usize) else { return };
+            *size = (width, height);
             // The question moved, so the next click may not be meant for it.
             s.asked = std::time::Instant::now();
         }));
@@ -1329,7 +1509,10 @@ impl App {
         let options = window.global::<Settings>();
         options.on_matches(|page, query| settings::matches(&page, &query));
         let app = self.clone();
-        options.on_changed(move |key, index| app.set_setting(&key, index));
+        options.on_changed(move |key, index| match key.strip_prefix("ext-") {
+            Some(id) => extensions::set_on(app.with(|_, s| s.source().folder), id, index == 1),
+            None => app.set_setting(&key, index),
+        });
         let app = self.clone();
         options.on_action(move |key| app.setting_button(&key));
     }
@@ -1339,7 +1522,10 @@ impl App {
     }
 
     fn with_pane(&self, pane: i32, f: impl FnOnce(cef::BrowserHost)) {
-        let browser = self.with(|_, s| s.tab(s.panes[pane as usize]).and_then(|t| t.browser.clone()));
+        let browser = self.with(|_, s| {
+            let id = s.panes.get(pane as usize).copied().or(s.press.as_ref().map(|p| p.tab.id))?;
+            s.tab(id).and_then(|t| t.browser.clone())
+        });
         if let Some(browser) = browser {
             engine::with_host(&browser, f);
         }
@@ -1419,7 +1605,8 @@ impl App {
             ui.invoke_choose_page_menu(-1);
             return true;
         }
-        let id = self.current();
+        let popup = self.with(|_, s| s.press.as_ref().filter(|p| p.step == Step::Popup).map(|p| p.tab.id));
+        let id = popup.unwrap_or_else(|| self.current());
         let page = self.with(|_, s| s.tab(id).and_then(|t| Some((t.browser.clone()?, t.opened))));
         let Some((browser, opened)) = page else { return false };
         let name = shortcut(&event);
@@ -1513,7 +1700,10 @@ impl App {
     }
 
     fn open_settings(&self, slug: &str) {
-        self.with(|w, _| {
+        self.with(|w, s| {
+            if slug == "extensions" {
+                s.watch_extensions(s.context_for(s.space));
+            }
             let options = w.global::<Settings>();
             if let Some(i) = options.get_pages().iter().position(|p| p.slug == slug) {
                 options.set_page(i as i32);
@@ -1564,15 +1754,7 @@ impl App {
     }
 
     fn notice(&self, text: &str) {
-        self.window.unwrap().global::<Ui>().set_notice(text.into());
-        let (window, text) = (self.window.clone(), SharedString::from(text));
-        Timer::single_shot(NOTICE_TIME, move || {
-            if let Some(w) = window.upgrade()
-                && w.global::<Ui>().get_notice() == text
-            {
-                w.global::<Ui>().set_notice("".into());
-            }
-        });
+        notice(&self.window.unwrap(), text);
     }
 
     fn command(&self, name: &str) {
@@ -1634,6 +1816,10 @@ impl App {
             "forward" => self.with_page(|b| b.go_forward()),
             "reload" => self.reload(),
             "settings" => self.open_settings(""),
+            "extensions" => {
+                self.with(|_, s| s.watch_extensions(s.context_for(s.space)));
+                ui.invoke_toggle_overlay(Overlay::Extensions);
+            }
             "command-bar" => self.open_command(""),
             "address" => self.open_command(&ui.get_current().url),
             "next-tab" => self.step_tab(1),
@@ -2130,7 +2316,7 @@ impl App {
     }
 
     fn setting_button(&self, key: &str) {
-        let dangerous = matches!(key, "clear-data" | "reset-settings" | "delete-data");
+        let dangerous = matches!(key, "clear-data" | "reset-settings" | "delete-data") || key.starts_with("ext-");
         if dangerous {
             let (before, at) = self.with(|_, s| std::mem::replace(&mut s.armed, (key.into(), std::time::Instant::now())));
             // Only while the notice that asks for it is on screen.
@@ -2142,6 +2328,10 @@ impl App {
         match key {
             "import" => self.import(0),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
+            _ if key.starts_with("ext-") => {
+                let window = native_view(&self.window.unwrap());
+                self.change(|_, s| s.remove_extension(&key[4..], window));
+            }
             "licenses" => self.navigate("chrome://credits/", true),
             "new-space" => self.command("new-space"),
             _ if key.starts_with("space-") => self.edit(Editing::Space(key[6..].parse().unwrap_or(0))),
@@ -2248,7 +2438,7 @@ impl State {
     fn restore_tabs(&mut self) {
         let reopen = self.option("startup") == 0;
         for saved in std::mem::take(&mut self.store.spaces) {
-            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0 };
+            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None };
             for (i, page) in saved.tabs.into_iter().enumerate().filter(|_| reopen) {
                 let tab = Tab { last_used: page.time, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
                 if i == saved.active {
@@ -2266,12 +2456,22 @@ impl State {
     }
 }
 
+/// Closes the popup of an extension, because something else has the attention now.
+fn leave_popup(ui: &Ui) {
+    if ui.get_overlay() == Overlay::Extension {
+        ui.set_overlay(Overlay::None);
+    }
+}
+
 fn handle(w: &AppWindow, s: &mut State, event: Event) {
     let ui = w.global::<Ui>();
     match event {
         Event::ContextReady(folder) => {
-            if let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) {
-                space.ready = true;
+            if let Some(at) = s.spaces.iter().position(|space| space.folder == folder) {
+                s.spaces[at].ready = true;
+                if extensions::any_in(&engine::space_folder(&s.profile, folder)) {
+                    s.watch_extensions(at);
+                }
             }
             s.apply_prefs();
         }
@@ -2289,6 +2489,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         }
         Event::Closed(id, browser) => {
             s.live = s.live.saturating_sub(1);
+            // A popup can close itself.
+            if s.press.as_ref().is_some_and(|p| p.tab.id == id && p.tab.browser.is_some()) {
+                s.end_press();
+                return leave_popup(&ui);
+            }
             // The page closed itself, like a "Sign in with" window when it is done.
             if s.tab(id).and_then(|t| t.browser.as_ref()).is_some_and(|b| b.identifier() == browser)
                 && let Some(space) = s.space_of(id)
@@ -2308,6 +2513,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 tab.blocked = [0; 4];
             }
             (tab.loading, tab.back, tab.forward) = (loading, back, forward);
+            if s.press.as_ref().is_some_and(|p| p.tab.id == id) {
+                return s.advance_press();
+            }
+            let Some(tab) = s.tab(id) else { return };
             if !loading {
                 apply_zoom(tab);
                 let (url, title, ok) = (tab.url.clone(), tab.title.clone(), tab.opened);
@@ -2337,10 +2546,15 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             }
             tab.error.clear();
             tab.upgraded.clear();
+            // Only the store can install extensions, so this is where the first one comes from.
+            let store = shield::host_of(&url) == "chromewebstore.google.com";
             tab.url = url;
             tab.opened = true;
             s.dirty = true;
             s.signed_in = (0, String::new());
+            if store && let Some(space) = s.space_of(id) {
+                s.watch_extensions(s.context_for(space));
+            }
             if moved {
                 // The site that asked is gone.
                 s.sign_ins.retain(|q| q.tab != id);
@@ -2419,7 +2633,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::Open { from, url, background } => {
             let next = s.option("new-tab-position") == 0;
             // Open it in the Space the link was in.
-            if let Some(space) = s.space_of(from) {
+            leave_popup(&ui);
+            if let Some(space) = s.space_of(from).or(s.press.as_ref().filter(|p| p.tab.id == from).map(|_| s.space)) {
                 let here = std::mem::replace(&mut s.space, space);
                 let tab = Tab { eager: true, ..s.new_tab(PageKind::Web, &url, &shield::host_of(&url)) };
                 let id = s.add(tab, next);
@@ -2430,7 +2645,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             }
         }
         Event::OpenWindow { from, tab: id, view, background } => {
-            let Some(space) = s.space_of(from) else { return };
+            leave_popup(&ui);
+            let Some(space) = s.space_of(from).or(s.press.as_ref().filter(|p| p.tab.id == from).map(|_| s.space)) else { return };
             let here = std::mem::replace(&mut s.space, space);
             // The page that opened this can write in it until it loads, so do not show the
             // address it is going to before it is there.
@@ -2491,7 +2707,89 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 (tab.last_used, tab.asked) = (now(), false);
             }
         }
+        Event::Evaluated { id: PRESS_TARGET, value, .. } => {
+            if let Some(press) = &mut s.press {
+                press.target = Some(value.as_str().unwrap_or_default().into());
+                s.advance_press();
+            }
+        }
+        Event::Evaluated { tab, id: PRESS_NUMBERS, value } => {
+            if let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab && p.numbers.is_empty()) {
+                press.numbers = value.as_array().map(|all| all.iter().filter_map(|n| n.as_i64()).collect()).unwrap_or_default();
+                if press.numbers.is_empty() {
+                    press.numbers.push(0);
+                }
+                s.advance_press();
+            }
+        }
+        Event::Evaluated { tab, id: PRESS_POPUP, value } => {
+            let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab) else { return };
+            let popup = value.as_str().unwrap_or_default().to_string();
+            if popup.is_empty() {
+                press.no_popup = true;
+                return s.advance_press();
+            }
+            press.step = Step::Popup;
+            if let Some(browser) = &press.tab.browser {
+                if let Some(frame) = browser.main_frame() {
+                    frame.load_url(Some(&popup.as_str().into()));
+                }
+            }
+            ui.set_extension_frame(Frame::default());
+            ui.set_overlay(Overlay::Extension);
+        }
         Event::Evaluated { .. } => {}
+        Event::Worker(tab, session) => {
+            let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab && p.worker.is_empty()) else { return };
+            if let Some(browser) = &press.tab.browser {
+                let params = serde_json::json!({"expression": extensions::tabs_script(&press.numbers)});
+                engine::tell(browser, Some(&session), 0, "Runtime.evaluate", params);
+            }
+            press.worker = session;
+            s.advance_press();
+        }
+        Event::Grown(tab, width, height) => {
+            let Some(press) = s.press.as_ref().filter(|p| p.tab.id == tab && p.step == Step::Popup) else { return };
+            let (width, height) = (width.clamp(25.0, POPUP_SIZE.0), height.clamp(25.0, POPUP_SIZE.1));
+            let scale = w.window().scale_factor();
+            if press.tab.view.set((width, height), scale) && let Some(browser) = &press.tab.browser {
+                engine::with_host(browser, |host| host.was_resized());
+            }
+            ui.set_extension_width(width);
+            ui.set_extension_height(height);
+        }
+        Event::HelperOpened => s.live += 1,
+        Event::Extensions(folder, list) => {
+            let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
+            let ready = list.iter().any(|e| e.id == s.removing && e.on);
+            let before = space.extensions.replace(list);
+            let new = before.and_then(|old| space.extensions.iter().flatten().find(|e| !old.iter().any(|o| o.id == e.id)).map(|e| e.name.clone()));
+            if let Some(name) = new {
+                notice(w, &format!("{name} was added. It is under the Extensions button."));
+            }
+            if ready && folder == s.source().folder {
+                s.remove_extension(&s.removing.clone(), native_view(w));
+            }
+            show_extensions(w, s);
+        }
+        Event::ExtensionTab(folder, url) => {
+            if url.starts_with("chrome://extensions") {
+                // Where extensions send people to change a permission.
+                return notice(w, "This extension needs a permission that Tern cannot give yet.");
+            }
+            let Some(space) = s.spaces.iter().position(|space| space.folder == folder) else { return };
+            if !shield::is_web(&url) && !url.starts_with("chrome-extension://") {
+                return;
+            }
+            leave_popup(&ui);
+            let space = if s.context_for(s.space) == space { s.space } else { space };
+            let here = std::mem::replace(&mut s.space, space);
+            let tab = Tab { eager: true, ..s.new_tab(PageKind::Web, &url, &shield::host_of(&url)) };
+            let next = s.option("new-tab-position") == 0;
+            let id = s.add(tab, next);
+            s.select(id);
+            s.space = here;
+        }
         Event::Ask { tab, origin, what, request } => {
             // Settings can answer for every site: 0 asks, 1 allows, 2 blocks.
             let choice = |name: &&str| match (*name, s.option(&format!("perm-{name}"))) {

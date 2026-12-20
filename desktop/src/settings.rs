@@ -1,8 +1,8 @@
 //! Reads and writes the options shown on the settings pages.
 
 use crate::{AppWindow, SettingPage, Settings};
-use crate::{RowKind, SettingRow};
-use slint::{Color, ComponentHandle, Model, ModelRc, VecModel};
+use crate::{RowKind, SettingRow, extensions::Extension};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::collections::BTreeMap;
 
 /// Options that do something today. Every other one is shown as "Not available yet".
@@ -56,6 +56,33 @@ pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
                 .collect();
             rows.push(SettingRow { desc: "A Space has its own tabs, and its own cookies and logins.".into(), ..row("new-space".into(), "Add a Space", "Add", RowKind::Secondary) });
             rows.extend(section.rows.iter().filter(|r| r.key == "space-cookies"));
+            section.rows = ModelRc::new(VecModel::from(rows));
+            page.sections.set_row_data(i, section);
+        }
+    }
+}
+
+/// Lists what is installed in the Space on screen.
+pub fn show_extensions(window: &AppWindow, all: &[Extension]) {
+    for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "extensions") {
+        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "INSTALLED") {
+            let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();
+            let mut rows: Vec<_> = all
+                .iter()
+                .map(|e| SettingRow {
+                    kind: RowKind::Toggle,
+                    key: format!("ext-{}", e.id).into(),
+                    title: e.name.as_str().into(),
+                    desc: e.detail.as_str().into(),
+                    value: "Remove".into(),
+                    index: e.on as i32,
+                    picture: picture(e),
+                    ..Default::default()
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(SettingRow { kind: RowKind::Info, title: "No extensions installed".into(), ..Default::default() });
+            }
             section.rows = ModelRc::new(VecModel::from(rows));
             page.sections.set_row_data(i, section);
         }

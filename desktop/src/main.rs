@@ -6,6 +6,7 @@ compile_error!("Tern does not support Windows yet: CEF's sandbox needs its boots
 
 mod browser;
 mod engine;
+mod extensions;
 #[cfg(target_os = "macos")]
 mod mac;
 mod search;

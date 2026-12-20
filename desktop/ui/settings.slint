@@ -43,6 +43,10 @@ component Row inherits Rectangle {
             alignment: center;
             Rectangle { width: 32px; height: 32px; border-radius: 8px; background: entry.swatch; }
         }
+        if entry.picture.width > 0: VerticalLayout {
+            alignment: center;
+            Image { width: 32px; height: 32px; source: entry.picture; }
+        }
         if entry.icon.m.width > 0: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -66,6 +70,11 @@ component Row inherits Rectangle {
         if entry.planned: SmallLabel {
             text: "Not available yet";
             vertical-alignment: center;
+        }
+        // A toggle with a value has a button beside it.
+        if entry.kind == RowKind.toggle && entry.value != "": VerticalLayout {
+            alignment: center;
+            Button { text: entry.value; kind: ButtonKind.ghost; clicked => { root.action(); } }
         }
         VerticalLayout {
             horizontal-stretch: 0;

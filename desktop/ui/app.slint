@@ -6,7 +6,7 @@ import { Browser, Overlay, SidebarMode, PageKind } from "browser.slint";
 import { Sidebar } from "sidebar.slint";
 import { Toolbar, TabStrip } from "toolbar.slint";
 import { Pane } from "pages.slint";
-import { CommandBar, ShieldPanel, DownloadsPanel, MenuPanel, SpacesPanel, FindBar, Notice, PageMenuPanel, QuestionPanel, DialogPanel } from "overlays.slint";
+import { CommandBar, ShieldPanel, DownloadsPanel, ExtensionsPanel, ExtensionPopup, MenuPanel, SpacesPanel, FindBar, Notice, PageMenuPanel, QuestionPanel, DialogPanel } from "overlays.slint";
 import { Welcome, Choice } from "welcome.slint";
 
 export { Theme, Icons, Browser, KeyNames }
@@ -40,7 +40,7 @@ export component AppWindow inherits Window {
 
     private property <Overlay> overlay: Browser.overlay;
     private property <bool> find-open: Browser.find-open;
-    changed overlay => { if (overlay == Overlay.none) { focus-content(); } }
+    changed overlay => { if (overlay != Overlay.extension) { Browser.extension-closed(); } if (overlay == Overlay.none) { focus-content(); } }
     private property <bool> dialog-open: Browser.dialog.open;
     changed dialog-open => { if (!dialog-open) { focus-content(); } }
     changed find-open => { if (!find-open) { focus-content(); } }
@@ -112,6 +112,8 @@ export component AppWindow inherits Window {
                 : mini ? 72px : Browser.sidebar-width - 66px;
             y: !root.vertical ? content.absolute-position.y + 54px : root.height - self.height - (mini ? 12px : 46px);
         }
+        if Browser.overlay == Overlay.extensions: ExtensionsPanel { x: root.content-x + content.width - self.width - 12px; y: content.absolute-position.y + 48px; }
+        if Browser.overlay == Overlay.extension: ExtensionPopup { x: root.content-x + content.width - self.width - 12px; y: content.absolute-position.y + 48px; }
         if Browser.overlay == Overlay.menu: MenuPanel { x: root.content-x + content.width - self.width - 12px; y: content.absolute-position.y + 48px; }
         if Browser.overlay == Overlay.spaces: SpacesPanel {
             private property <bool> mini: root.vertical && Browser.sidebar == SidebarMode.mini;

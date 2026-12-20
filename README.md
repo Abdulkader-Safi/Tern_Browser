@@ -64,7 +64,7 @@ No. It opens real websites and we test it on them, but it's an early build and h
 
 What's missing or rough today:
 
-- Chrome Web Store extensions don't install. Tern draws pages in a way that Chromium's extension system doesn't support.
+- Chrome Web Store extensions install and have a button, but some parts are missing: an extension's background work can't list your tabs on its own, "capture this tab" fails, and side panels don't open.
 - Sync, the assistant, reader view and private windows aren't built. Their settings say "Not available yet".
 - Some cookie banners still show up, and some video ads get through.
 - Typing that needs an input method, such as Japanese or Chinese, doesn't work in web pages.

@@ -63,7 +63,13 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
             let tab = ui.get_current();
             let titles: Vec<_> = ui.get_tabs().iter().map(|t| t.title.to_string()).collect();
             println!("{rest}: title={:?} url={:?} blocked={} loading={} error={:?} insecure={} tabs={titles:?} split={}", tab.title, tab.url, tab.blocked, tab.loading, tab.error, tab.insecure, ui.get_split());
+            println!("{rest}: extensions={:?} popup={}x{} {:?}", ui.get_extensions().iter().map(|e| (e.name, e.picture.size().width)).collect::<Vec<_>>(), ui.get_extension_width(), ui.get_extension_height(), ui.get_overlay());
             println!("{rest}: sidebar={:?} {} downloads={:?}", ui.get_sidebar(), ui.get_sidebar_width(), ui.get_downloads().iter().map(|d| (d.name, d.status)).collect::<Vec<_>>());
+        }
+        // Presses the button of an extension, by its name.
+        "press" => {
+            let found = ui.get_extensions().iter().find(|e| e.name == rest);
+            ui.invoke_press_extension(found.unwrap_or_else(|| panic!("no such extension: {rest}")).id);
         }
         "size" => window.window().set_size(slint::LogicalSize::new(numbers[0], numbers[1])),
         "open" => ui.invoke_open_url(rest.into()),

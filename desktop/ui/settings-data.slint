@@ -13,6 +13,8 @@ export struct SettingRow {
     index: int,
     swatch: color,
     icon: IconSource,
+    // An extension's own icon.
+    picture: image,
     // Designed but not working yet. Set from the list in settings.rs.
     planned: bool,
 }
@@ -186,7 +188,7 @@ export global Settings {
         ] },
         { name: "Extensions", slug: "extensions", intro: "Add features from the Chrome Web Store.", icon: Icons.blocks, sections: [
             { title: "GET EXTENSIONS", rows: [
-                { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "You can browse the store. Installing extensions is not supported yet.", value: "Open store" },
+                { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "What you add belongs to the Space you are in.", value: "Open store" },
             ] },
             { title: "INSTALLED", rows: [ { kind: RowKind.info, title: "No extensions installed" } ] },
             { title: "OPTIONS", rows: [
