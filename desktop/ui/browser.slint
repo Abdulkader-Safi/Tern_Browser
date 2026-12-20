@@ -1,6 +1,6 @@
 import { IconSource } from "icons.slint";
 
-export enum PageKind { start, settings, web }
+export enum PageKind { start, settings, history, web }
 export enum Overlay { none, command, shield, downloads, menu, spaces }
 export enum SidebarMode { full, mini, hidden }
 
@@ -62,6 +62,17 @@ export struct Hit {
     detail: string,
     note: string,
     keys: string,
+}
+
+// A page or a site on the History page. `section` is set on the first one of each day.
+export struct HistoryRow {
+    section: string,
+    title: string,
+    detail: string,
+    note: string,
+    letter: string,
+    tint: color,
+    picture: image,
 }
 
 export struct Download {
@@ -129,6 +140,11 @@ export global Browser {
     in-out property <[Hit]> hits;
     in-out property <int> selected;
 
+    in-out property <[HistoryRow]> history;
+    in-out property <string> history-query;
+    // 0 lists pages by date, 1 lists sites by how much they are used.
+    in-out property <int> history-view;
+
     in-out property <ShieldCounts> counts;
     in-out property <[Download]> downloads;
     in-out property <string> download-summary;
@@ -151,8 +167,10 @@ export global Browser {
     // Keeps the current tab in front.
     callback open-behind(url: string);
     callback move-tab(from: int, to: int);
-    // Right click on a "tab", "pin", "space", "hit", "star" or "tabs", the empty part of the list.
+    // Right click on a "tab", "pin", "space", "hit", "history", "star" or "tabs", the empty part of the list.
     callback menu(what: string, index: int, x: length, y: length);
+    callback history-changed();
+    callback open-history(index: int, behind: bool);
     callback finish-dialog(name: string, url: string, color: int);
     callback remove-dialog();
     callback open-settings(slug: string);

@@ -1,0 +1,119 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Browser, HistoryRow } from "browser.slint";
+import { Label, SmallLabel, Icon, Press, Favicon, Segmented, Button } from "components.slint";
+
+component Row inherits VerticalLayout {
+    in property <HistoryRow> entry;
+    in property <int> index;
+    if entry.section != "": VerticalLayout {
+        padding-top: 18px;
+        padding-bottom: 6px;
+        padding-left: 12px;
+        SmallLabel { text: entry.section; font-weight: 600; }
+    }
+    Rectangle {
+        height: 44px;
+        border-radius: 9px;
+        background: press.has-hover || remove.has-hover ? Theme.bg-hover : transparent;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 44px;
+            spacing: 12px;
+            VerticalLayout { alignment: center; Favicon { letter: entry.letter; tint: entry.tint; picture: entry.picture; size: 20px; } }
+            Label { text: entry.title; font-weight: 500; vertical-alignment: center; overflow: elide; min-width: 0px; max-width: self.preferred-width; horizontal-stretch: 2; }
+            SmallLabel { text: entry.detail; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+            SmallLabel { text: entry.note; vertical-alignment: center; horizontal-stretch: 0; }
+        }
+        press := Press {
+            radius: 9px;
+            label: entry.title;
+            clicked => { Browser.open-history(root.index, self.modified); }
+            middle-clicked => { Browser.open-history(root.index, true); }
+            menu(x, y) => { Browser.menu("history", root.index, x, y); }
+        }
+        Rectangle {
+            x: parent.width - 40px;
+            width: 32px;
+            Icon { icon: Icons.more; tint: remove.has-hover ? Theme.text-primary : Theme.text-muted; }
+            remove := Press {
+                radius: 9px;
+                label: "More for " + entry.title;
+                clicked => { Browser.menu("history", root.index, self.absolute-position.x, self.absolute-position.y + 38px); }
+            }
+        }
+    }
+}
+
+export component HistoryView inherits Rectangle {
+    background: Theme.bg-canvas;
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            width: min(760px, root.width - 48px);
+            padding-top: 40px;
+            spacing: 16px;
+            HorizontalLayout {
+                Label { text: "History"; font-size: 28px; lh: 36px; letter-spacing: -0.5px; font-weight: 600; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    clear := Button {
+                        text: "Clear history";
+                        clicked => { Browser.menu("clear-history", 0, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: search.has-focus ? Theme.focus-default : Theme.line-strong;
+                    background: Theme.bg-surface;
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Icon { icon: Icons.search; tint: Theme.text-muted; } }
+                        Rectangle {
+                            clip: true;
+                            if search.text == "": Label { x: 0; text: "Search history"; color: Theme.text-muted; }
+                            search := TextInput {
+                                text <=> Browser.history-query;
+                                font-family: "Geist";
+                                font-size: 14px;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accessible-label: "Search history";
+                                edited => { Browser.history-changed(); }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Segmented {
+                        options: ["By date", "Most visited"];
+                        index: Browser.history-view;
+                        selected(i) => { Browser.history-view = i; Browser.history-changed(); }
+                    }
+                }
+            }
+            if Browser.history.length == 0: Label {
+                text: Browser.history-query == "" ? "Pages you open show up here. They stay on this computer." : "Nothing in your history matches that.";
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+            }
+            if Browser.history.length > 0: ListView {
+                vertical-stretch: 1;
+                for entry[i] in Browser.history: Row { entry: entry; index: i; }
+            }
+        }
+    }
+}

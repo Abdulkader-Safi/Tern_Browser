@@ -37,7 +37,7 @@ pub enum Event {
     /// Chromium took this question back.
     AskGone(u64),
     /// Icons of pinned sites, by host.
-    PinnedIcons(Vec<(String, Pixels)>),
+    SavedIcons(Vec<(String, Pixels)>),
     /// Where the selected match is, from the top of the visible part of the page.
     /// `None` if the page has matches but none is selected yet.
     Found(TabId, Option<i32>),

@@ -46,7 +46,8 @@ component AddressBar inherits Rectangle {
         }
         if !web: VerticalLayout { alignment: center; Icon { icon: Icons.search; tint: Theme.text-muted; } }
         if !web: Label {
-            text: Browser.current.kind == PageKind.settings ? "tern://settings/" + Settings.pages[Settings.page].slug : "Search or enter an address";
+            text: Browser.current.kind == PageKind.settings ? "tern://settings/" + Settings.pages[Settings.page].slug
+                : Browser.current.kind == PageKind.history ? "tern://history" : "Search or enter an address";
             color: Theme.text-muted;
             vertical-alignment: center;
             horizontal-stretch: 1;

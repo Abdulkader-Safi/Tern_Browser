@@ -34,6 +34,10 @@ Other browsers call these profiles. You start with Personal, Work and Study, and
 
 Right-click anything: links, images, tabs, pinned sites, bookmarks, Spaces. Cmd-click or middle-click opens a link behind the page you're on. Drag tabs to reorder them. Pin the sites you like and throw out the ones we picked. Shortcuts are the ones your fingers already know, and Settings lists them all.
 
+### History you can use
+
+History is sorted by day, and a second list shows the sites you open most. The command bar learns from it too, so the pages you use come up first. You can search it, remove one page or a whole site, or clear the last hour. We won't ask about the last hour.
+
 ### Split view
 
 Two pages side by side in one window. Good for comparing things, or for working next to the video you said you weren't watching.
@@ -52,7 +56,7 @@ There are also light and dark themes, find in page, downloads, page zoom, bookma
 
 History, bookmarks, tabs and settings stay in a profile folder on your computer. Tern has no server, no analytics and no sync, so it has nowhere to send them.
 
-Tern itself goes online for two things. It downloads the block lists, and it gets the icons of your pinned sites, once each, from the companies that run them. That includes the seven sites pinned when you first start it. Everything else is the pages you open and the search engine you pick. The engine is Chromium, and we haven't yet checked every request Chromium makes on its own.
+Tern itself goes online for one thing: it downloads the block lists. The icons of the sites pinned when you first start it come with the app, and every other icon arrives when you open the site. Everything else is the pages you open and the search engine you pick. The engine is Chromium, and we haven't yet checked every request Chromium makes on its own.
 
 ## Is it ready?
 
@@ -90,5 +94,7 @@ The screens were designed in [Figma](https://www.figma.com/design/qsCxZRADMmvm5i
 ## License
 
 Tern is free software under the GNU General Public License, version 3. You can use it, change it and share it. If you share your own version, share its source under the same license. See [LICENSE](LICENSE).
+
+The icons of the pinned sites belong to their owners.
 
 The pages in the screenshots are from Wikipedia (CC BY-SA 4.0) and rust-lang.org.

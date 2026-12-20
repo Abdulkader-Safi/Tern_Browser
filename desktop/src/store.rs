@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,6 +19,25 @@ pub struct Page {
     /// How far down the page was read, from 0 to 1.
     #[serde(default)]
     pub progress: f32,
+    /// Times opened. 0 in bookmarks, and in history from before this was counted.
+    #[serde(default)]
+    pub visits: u32,
+}
+
+impl Page {
+    /// How much this page is used: every visit counts, and the total halves for each month away.
+    pub fn rank(&self, now: u64) -> f64 {
+        let months = now.saturating_sub(self.time) as f64 / (30.0 * 86400.0);
+        self.visits.max(1) as f64 * 0.5f64.powf(months)
+    }
+}
+
+/// Everything in history from one site.
+pub struct SiteVisits<'a> {
+    pub host: String,
+    pub visits: u32,
+    /// The page used most lately.
+    pub top: &'a Page,
 }
 
 /// A site on the Start page and at the top of the sidebar.
@@ -119,14 +138,36 @@ impl Store {
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
-        let progress = match self.history.iter().position(|p| p.url == url) {
-            Some(i) => self.history.remove(i).progress,
-            None => 0.0,
+        // Reloading is not another visit.
+        let again = self.history.last().is_some_and(|p| p.url == url);
+        let (progress, visits) = match self.history.iter().rposition(|p| p.url == url) {
+            Some(i) => {
+                let old = self.history.remove(i);
+                (old.progress, old.visits.max(1) + !again as u32)
+            }
+            None => (0.0, 1),
         };
-        self.history.push(Page { url: url.into(), title: title.into(), time: now(), progress });
+        self.history.push(Page { url: url.into(), title: title.into(), time: now(), progress, visits });
         if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
         }
+    }
+
+    /// Sites from history, the most visited first.
+    pub fn most_visited(&self) -> Vec<SiteVisits<'_>> {
+        let now = now();
+        let mut sites: HashMap<String, SiteVisits> = HashMap::new();
+        for page in &self.history {
+            let host = crate::shield::host_of(&page.url);
+            let site = sites.entry(host.clone()).or_insert(SiteVisits { host, visits: 0, top: page });
+            site.visits += page.visits.max(1);
+            if page.rank(now) > site.top.rank(now) {
+                site.top = page;
+            }
+        }
+        let mut sites: Vec<_> = sites.into_values().collect();
+        sites.sort_by(|a, b| b.visits.cmp(&a.visits).then_with(|| a.host.cmp(&b.host)));
+        sites
     }
 
     pub fn count_blocked(&mut self) {
@@ -161,7 +202,7 @@ pub fn read_bookmarks(json: &str) -> Option<Vec<Page>> {
         let text = |key| node.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         let url = text("url");
         if url.starts_with("http") {
-            out.push(Page { url, title: text("name"), time: now(), progress: 0.0 });
+            out.push(Page { url, title: text("name"), time: now(), ..Default::default() });
         }
         node.get("children").and_then(|c| c.as_array()).into_iter().flatten().for_each(|c| walk(c, out));
     }
@@ -190,6 +231,21 @@ mod tests {
         assert!(Store::load(&dir).history.is_empty());
         assert!(dir.join("state.damaged.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ranks_sites_by_use() {
+        let mut store = Store::default();
+        for url in ["https://a.com/1", "https://b.com/", "https://a.com/2", "https://a.com/1", "https://a.com/1"] {
+            store.visit(url, "");
+        }
+        // The last one is a reload.
+        assert_eq!(store.history.last().unwrap().visits, 2);
+        // Used a lot, but two years ago.
+        store.history.push(Page { url: "https://old.com/".into(), time: now() - 730 * 86400, visits: 500, ..Default::default() });
+        let sites: Vec<_> = store.most_visited().iter().map(|s| (s.host.clone(), s.visits, s.top.url.clone())).collect();
+        assert_eq!(sites, [("old.com".into(), 500, "https://old.com/".into()), ("a.com".into(), 3, "https://a.com/1".into()), ("b.com".into(), 1, "https://b.com/".into())]);
+        assert!(store.history[0].rank(now()) > store.history.last().unwrap().rank(now()));
     }
 
     #[test]

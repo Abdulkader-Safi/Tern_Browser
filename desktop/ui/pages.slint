@@ -4,6 +4,7 @@ import { Browser, PageKind, Overlay, Tab, Frame } from "browser.slint";
 import { Label, Icon, Button, ButtonKind } from "components.slint";
 import { StartPage } from "start.slint";
 import { SettingsView } from "settings.slint";
+import { HistoryView } from "history.slint";
 
 // A page rendered by Chromium. Slint shows the picture and passes input back.
 component WebView inherits Rectangle {
@@ -99,6 +100,7 @@ export component Pane inherits Rectangle {
         clip: true;
         if tab.kind == PageKind.start: StartPage { }
         if tab.kind == PageKind.settings: SettingsView { }
+        if tab.kind == PageKind.history: HistoryView { }
         if tab.kind == PageKind.web && tab.error == "": WebView {
             pane: root.pane;
             frame: root.pane == 0 ? Browser.left : Browser.right;

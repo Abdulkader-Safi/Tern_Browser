@@ -1,7 +1,7 @@
 //! Tabs, Spaces and everything the buttons do.
 
 use crate::{
-    AppWindow, Browser as Ui, Choice, Dialog, Download, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
+    AppWindow, Browser as Ui, Choice, Dialog, Download, HistoryRow, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
     SidebarMode, Site, Space, Tab as UiTab, Theme,
     engine::{self, DownloadState, Event, TabId, View, input},
     search, settings,
@@ -20,15 +20,16 @@ use std::{
     time::Duration,
 };
 
-/// The sites a new profile starts with: name, address, color and icon.
-const PINNED: [(&str, &str, u32, &str); 7] = [
-    ("Mail", "https://mail.google.com/", 0xe5484d, "https://mail.google.com/favicon.ico"),
-    ("Calendar", "https://calendar.google.com/", 0x2563eb, "https://ssl.gstatic.com/images/branding/product/2x/calendar_2020q4_48dp.png"),
-    ("Drive", "https://drive.google.com/", 0x0e7c66, "https://drive.google.com/favicon.ico"),
-    ("Music", "https://open.spotify.com/", 0x1db954, "https://open.spotify.com/favicon.ico"),
-    ("News", "https://www.bbc.com/news", 0x111318, "https://www.bbc.com/favicon.ico"),
-    ("Maps", "https://www.openstreetmap.org/", 0x635bff, "https://www.openstreetmap.org/favicon.ico"),
-    ("Weather", "https://www.yr.no/en", 0xf59e0b, "https://www.yr.no/assets/images/favicon-96x96.png"),
+/// The sites a new profile starts with: name, address, color and icon. The icons come with
+/// Tern, so no site hears from someone who has not opened it.
+const PINNED: [(&str, &str, u32, &[u8]); 7] = [
+    ("Mail", "https://mail.google.com/", 0xe5484d, include_bytes!("../assets/icons/mail.google.com.png")),
+    ("Calendar", "https://calendar.google.com/", 0x2563eb, include_bytes!("../assets/icons/calendar.google.com.png")),
+    ("Drive", "https://drive.google.com/", 0x0e7c66, include_bytes!("../assets/icons/drive.google.com.png")),
+    ("Music", "https://open.spotify.com/", 0x1db954, include_bytes!("../assets/icons/open.spotify.com.png")),
+    ("News", "https://www.bbc.com/news", 0x111318, include_bytes!("../assets/icons/bbc.com.png")),
+    ("Maps", "https://www.openstreetmap.org/", 0x635bff, include_bytes!("../assets/icons/openstreetmap.org.png")),
+    ("Weather", "https://www.yr.no/en", 0xf59e0b, include_bytes!("../assets/icons/yr.no.png")),
 ];
 const TILE_COLORS: [u32; 8] = [0xe5484d, 0x2563eb, 0x0e7c66, 0x7c3aed, 0xb45309, 0x0f766e, 0xbe185d, 0x4a4f5c];
 const SPACE_COLORS: [u32; 8] = [0xff5a36, 0x2563eb, 0x12a150, 0x8b5cf6, 0xf59e0b, 0xdb2777, 0x0f766e, 0x7c8291];
@@ -112,6 +113,9 @@ enum MenuAction {
     RemovePin(usize),
     RemoveBookmark(String),
     ForgetPage(String),
+    ForgetSite(String),
+    /// Clears history from this time on.
+    ForgetSince(u64),
 }
 
 /// What the dialog is about.
@@ -173,6 +177,8 @@ pub struct State {
     /// The tab that fills the screen, or 0.
     fullscreen: TabId,
     menu: Vec<MenuAction>,
+    /// Address of each line on the History page.
+    history_rows: Vec<String>,
     click: (f32, f32, u64, i32),
     insecure_hosts: HashSet<String>,
     /// A dangerous button that was pressed once and waits for a second press.
@@ -202,36 +208,34 @@ fn standard_pins() -> Vec<Pin> {
     PINNED.iter().map(|(name, url, tint, _)| Pin { name: (*name).into(), url: (*url).into(), tint: *tint }).collect()
 }
 
-/// Gets the icons of pinned sites from the sites themselves, once, and keeps them in the profile.
-fn load_pinned_icons(profile: &Path, pins: &[Pin]) {
+/// Loads the icons saved in earlier sessions, and deletes those of sites not in `known`.
+fn load_icons(profile: &Path, known: HashSet<String>) {
     let dir = profile.join("icons");
-    let sources: Vec<_> = pins
-        .iter()
-        .map(|pin| {
-            let known = PINNED.iter().find(|(_, url, ..)| *url == pin.url).map(|(.., icon)| icon.to_string());
-            (shield::host_of(&pin.url), known.unwrap_or_else(|| format!("https://{}/favicon.ico", shield::host_of(&pin.url))))
-        })
-        .collect();
     std::thread::spawn(move || {
-        let _ = std::fs::create_dir_all(&dir);
-        let icons = sources.into_iter().filter_map(|(host, icon)| {
-            let path = dir.join(&host);
-            if !path.exists() {
-                shield::download(&icon, path.clone());
+        let mut icons = Vec::new();
+        for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let host = file.file_name().to_string_lossy().into_owned();
+            if !known.contains(&host) {
+                let _ = std::fs::remove_file(file.path());
+            } else if let Some(pixels) = std::fs::read(file.path()).ok().and_then(|bytes| read_icon(&bytes)) {
+                icons.push((host, pixels));
             }
-            let rgba = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.into_rgba8();
-            let mut pixels = engine::Pixels::clone_from_slice(&rgba, rgba.width(), rgba.height());
-            for p in pixels.make_mut_slice() {
-                let fade = |c: u8| (c as u16 * p.a as u16 / 255) as u8;
-                (p.r, p.g, p.b) = (fade(p.r), fade(p.g), fade(p.b));
-            }
-            Some((host, pixels))
-        });
-        engine::send(Event::PinnedIcons(icons.collect()));
+        }
+        engine::send(Event::SavedIcons(icons));
     });
 }
 
-/// Keeps the icon the site itself gave, which beats guessing its address.
+fn read_icon(bytes: &[u8]) -> Option<engine::Pixels> {
+    let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut pixels = engine::Pixels::clone_from_slice(&rgba, rgba.width(), rgba.height());
+    for p in pixels.make_mut_slice() {
+        let fade = |c: u8| (c as u16 * p.a as u16 / 255) as u8;
+        (p.r, p.g, p.b) = (fade(p.r), fade(p.g), fade(p.b));
+    }
+    Some(pixels)
+}
+
+/// Keeps the icon a site gave when it was opened.
 fn save_icon(profile: &Path, host: &str, icon: &Image) {
     let Some(pixels) = icon.to_rgba8() else { return };
     let dir = profile.join("icons");
@@ -308,6 +312,36 @@ impl State {
 
     fn icon(&self, url: &str) -> Image {
         self.icons.get(&shield::host_of(url)).cloned().unwrap_or_default()
+    }
+
+    fn add_bundled_icons(&mut self) {
+        for (_, url, _, icon) in PINNED {
+            self.icons.entry(shield::host_of(url)).or_insert_with(|| read_icon(icon).map(Image::from_rgba8_premultiplied).unwrap_or_default());
+        }
+    }
+
+    /// Sites whose icon is worth keeping.
+    fn known_hosts(&self) -> HashSet<String> {
+        let pages = self.store.history.iter().chain(&self.store.bookmarks).chain(&self.store.archive);
+        let urls = pages.map(|p| &p.url).chain(self.pins.iter().map(|p| &p.url)).chain(self.spaces.iter().flat_map(|s| &s.tabs).map(|t| &t.url));
+        urls.map(|url| shield::host_of(url)).collect()
+    }
+
+    /// Deletes icons of sites that are gone from history. They would show where someone has been.
+    fn forget_icons(&mut self) {
+        let known = self.known_hosts();
+        let dir = self.profile.join("icons");
+        self.icons.retain(|host, _| known.contains(host) || {
+            let _ = std::fs::remove_file(dir.join(host));
+            false
+        });
+        self.add_bundled_icons();
+    }
+
+    fn forget_history(&mut self, gone: impl Fn(&Page) -> bool) {
+        self.store.history.retain(|p| !gone(p));
+        self.forget_icons();
+        self.dirty = true;
     }
 
     fn index_of(&self, id: TabId) -> Option<usize> {
@@ -392,7 +426,7 @@ impl State {
         let tab = space.tabs.remove(at);
         self.dirty = true;
         if tab.kind == PageKind::Web {
-            self.closed.push(Page { url: tab.url, title: tab.title, time: now(), progress: 0.0 });
+            self.closed.push(Page { url: tab.url, title: tab.title, time: now(), ..Default::default() });
         }
         if space.active == id {
             let next = match after_close {
@@ -491,7 +525,7 @@ impl State {
                     return true;
                 }
                 if t.kind == PageKind::Web {
-                    self.store.archive.push(Page { url: t.url.clone(), title: t.title.clone(), time, progress: 0.0 });
+                    self.store.archive.push(Page { url: t.url.clone(), title: t.title.clone(), time, ..Default::default() });
                 }
                 false
             });
@@ -513,7 +547,7 @@ impl State {
                     tint: space.tint,
                     folder: space.folder,
                     active: tabs.iter().position(|t| t.id == space.active).unwrap_or(0),
-                    tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, progress: 0.0 }).collect(),
+                    tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, ..Default::default() }).collect(),
                 }
             })
             .collect();
@@ -534,8 +568,8 @@ impl State {
         self.store.history.clear();
         self.store.archive.clear();
         self.closed.clear();
-        self.icons.retain(|host, _| self.pins.iter().any(|p| shield::host_of(&p.url) == *host));
         self.downloads.retain(|d| matches!(d.state, DownloadState::Active | DownloadState::Paused));
+        self.forget_icons();
         // Site storage has no "clear" call, so its folder goes when Tern quits.
         self.wipe_on_exit = true;
         self.dirty = true;
@@ -592,21 +626,14 @@ impl State {
     }
 
     fn pin(&mut self, pin: Pin) {
-        let host = shield::host_of(&pin.url);
-        match self.icons.get(&host) {
-            Some(icon) => save_icon(&self.profile, &host, icon),
-            None => load_pinned_icons(&self.profile, std::slice::from_ref(&pin)),
-        }
         self.pins.push(pin);
         self.dirty = true;
     }
 
     fn unpin(&mut self, at: usize) {
         if at < self.pins.len() {
-            let host = shield::host_of(&self.pins.remove(at).url);
-            if !host.is_empty() && !self.pins.iter().any(|p| shield::host_of(&p.url) == host) {
-                let _ = std::fs::remove_file(self.profile.join("icons").join(host));
-            }
+            self.pins.remove(at);
+            self.forget_icons();
             self.dirty = true;
         }
     }
@@ -663,6 +690,7 @@ impl App {
             asked: std::time::Instant::now(),
             fullscreen: 0,
             menu: Vec::new(),
+            history_rows: Vec::new(),
             click: (0.0, 0.0, 0, 0),
             insecure_hosts: HashSet::new(),
             armed: String::new(),
@@ -671,6 +699,7 @@ impl App {
             store,
         };
         state.restore_tabs();
+        state.add_bundled_icons();
         state.apply_shield();
         state.apply_download_target();
         let app = Self { window: window.as_weak(), state: Rc::new(RefCell::new(state)) };
@@ -695,7 +724,7 @@ impl App {
         self.with(|_, s| {
             (0..s.spaces.len()).for_each(|space| s.create_context(space));
             s.apply_prefs();
-            load_pinned_icons(&s.profile, &s.pins);
+            load_icons(&s.profile, s.known_hosts());
         });
         let (app, every_5s) = (self.clone(), Timer::default());
         every_5s.start(TimerMode::Repeated, Duration::from_secs(5), move || app.tick());
@@ -840,6 +869,9 @@ impl App {
             if s.panes[pane] != id {
                 if pane == 0 { ui.set_left(Frame::default()) } else { ui.set_right(Frame::default()) }
                 show_start_page(&window, s);
+                if s.tab(id).is_some_and(|t| t.kind == PageKind::History) {
+                    show_history(&window, s);
+                }
             }
         }
         s.panes = panes;
@@ -1002,6 +1034,13 @@ impl App {
                 s.dirty = true;
             }
         }));
+        on!(on_history_changed, |app| app.with(show_history));
+        on!(on_open_history, |app, i, behind| {
+            let url = app.with(|_, s| s.history_rows.get(i as usize).cloned());
+            if let Some(url) = url {
+                app.run_menu(if behind { MenuAction::OpenBehind(url) } else { MenuAction::Open(url) });
+            }
+        });
         on!(on_menu, |app, what, index, x, y| app.show_menu(&what, index as usize, x, y));
         on!(on_finish_dialog, |app, name, url, color| app.finish_dialog(name.trim(), &url, color as usize));
         on!(on_remove_dialog, |app| app.remove_dialog());
@@ -1238,10 +1277,13 @@ impl App {
         if let Some(slug) = url.strip_prefix("tern://settings") {
             return self.open_settings(slug.trim_matches('/'));
         }
+        if url.trim_end_matches('/') == "tern://history" {
+            return self.command("history");
+        }
         let current = self.current();
         self.change(|_, s| {
-            let settings = s.tab(current).is_some_and(|t| t.kind == PageKind::Settings);
-            if new_tab || settings {
+            let own = s.tab(current).is_some_and(|t| matches!(t.kind, PageKind::Settings | PageKind::History));
+            if new_tab || own {
                 let tab = s.new_tab(PageKind::Web, url, &shield::host_of(url));
                 let next = s.option("new-tab-position") == 0;
                 let id = s.add(tab, next);
@@ -1255,14 +1297,21 @@ impl App {
     }
 
     fn open_settings(&self, slug: &str) {
-        self.change(|w, s| {
+        self.with(|w, _| {
             let options = w.global::<Settings>();
             if let Some(i) = options.get_pages().iter().position(|p| p.slug == slug) {
                 options.set_page(i as i32);
             }
-            let open = s.tabs().iter().find(|t| t.kind == PageKind::Settings).map(|t| t.id);
+        });
+        self.open_own_page(PageKind::Settings, "tern://settings", "Settings");
+    }
+
+    /// Opens one of Tern's own pages, or the tab that already shows it.
+    fn open_own_page(&self, kind: PageKind, url: &str, title: &str) {
+        self.change(|w, s| {
+            let open = s.tabs().iter().find(|t| t.kind == kind).map(|t| t.id);
             let id = open.unwrap_or_else(|| {
-                let tab = s.new_tab(PageKind::Settings, "tern://settings", "Settings");
+                let tab = s.new_tab(kind, url, title);
                 s.add(tab, true)
             });
             s.select(id);
@@ -1348,7 +1397,7 @@ impl App {
             "bookmark" => {
                 let known = self.with(|_, s| {
                     let Some(tab) = s.tab(id).filter(|t| t.kind == PageKind::Web) else { return None };
-                    let page = Page { url: tab.url.clone(), title: tab.title.clone(), time: now(), progress: 0.0 };
+                    let page = Page { url: tab.url.clone(), title: tab.title.clone(), time: now(), ..Default::default() };
                     if s.store.bookmarks.iter().any(|b| b.url == page.url) {
                         return Some(page.url);
                     }
@@ -1375,7 +1424,7 @@ impl App {
             "previous-tab" => self.step_tab(-1),
             "hard-reload" => self.with_page(|b| b.reload_ignore_cache()),
             "print" => self.with_page(|b| engine::with_host(b, |h| h.print())),
-            "history" => self.open_list(2),
+            "history" => self.open_own_page(PageKind::History, "tern://history", "History"),
             "bookmarks" => self.open_list(3),
             "view-source" => {
                 if let Some(url) = self.with(|_, s| s.tab(id).map(|t| t.url.clone())).filter(|u| shield::is_web(u)) {
@@ -1504,14 +1553,19 @@ impl App {
                 self.refresh_list();
                 self.notice("Bookmark removed");
             }
-            MenuAction::ForgetPage(url) => {
-                self.with(|_, s| {
-                    s.store.history.retain(|p| p.url != url);
-                    s.dirty = true;
-                });
-                self.refresh_list();
-            }
+            MenuAction::ForgetPage(url) => self.forget(|p| p.url == url),
+            MenuAction::ForgetSite(host) => self.forget(|p| shield::host_of(&p.url) == host),
+            MenuAction::ForgetSince(time) => self.forget(|p| p.time >= time),
         }
+    }
+
+    fn forget(&self, gone: impl Fn(&Page) -> bool) {
+        self.change(|w, s| {
+            s.forget_history(gone);
+            show_pinned(w, s);
+            show_history(w, s);
+        });
+        self.refresh_list();
     }
 
     /// Updates the command bar after something in it was removed.
@@ -1598,6 +1652,26 @@ impl App {
                     }
                     add("", Do::Nothing);
                     add("New Space", Do::Command("new-space"));
+                }
+                "history" => {
+                    let Some(url) = s.history_rows.get(index) else { return };
+                    let host = shield::host_of(url);
+                    add("Open in new tab", Do::Open(url.clone()));
+                    add("Open in the background", Do::OpenBehind(url.clone()));
+                    add("Copy address", Do::Copy(url.clone()));
+                    if !s.pins.iter().any(|p| p.url == *url) {
+                        add("Pin this site", Do::Edit(Editing::NewPin { name: host.clone(), url: url.clone() }));
+                    }
+                    add("", Do::Nothing);
+                    if w.global::<Ui>().get_history_view() == 0 {
+                        add("Remove from history", Do::ForgetPage(url.clone()));
+                    }
+                    add(&format!("Remove everything from {host}"), Do::ForgetSite(host));
+                }
+                "clear-history" => {
+                    add("Clear the last hour", Do::ForgetSince(now() - HOUR));
+                    add("Clear today", Do::ForgetSince(midnight()));
+                    add("Clear all history", Do::ForgetSince(0));
                 }
                 "star" => {
                     let url = s.tab(current).map(|t| t.url.clone()).unwrap_or_default();
@@ -1707,7 +1781,7 @@ impl App {
                 }
                 Editing::NewBookmark => {
                     s.store.bookmarks.retain(|b| b.url != url);
-                    s.store.bookmarks.push(Page { url, title: name, time: now(), progress: 0.0 });
+                    s.store.bookmarks.push(Page { url, title: name, time: now(), ..Default::default() });
                 }
                 Editing::Bookmark(old) => {
                     s.store.bookmarks.retain(|b| b.url == old || b.url != url);
@@ -1822,7 +1896,6 @@ impl App {
                     s.clear_browsing_data();
                     (0..s.pins.len()).rev().for_each(|at| s.unpin(at));
                     s.pins = standard_pins();
-                    load_pinned_icons(&s.profile, &s.pins);
                     show_pinned(w, s);
                     s.store.bookmarks.clear();
                     s.store.blocked.clear();
@@ -2012,15 +2085,16 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             let Some(tab) = s.tab(id) else { return };
             let (host, icon) = (shield::host_of(&tab.url), Image::from_rgba8_premultiplied(pixels));
             tab.icon = Some(icon.clone());
-            if !s.icons.contains_key(&host) && s.pins.iter().any(|p| shield::host_of(&p.url) == host) {
+            let same = |old: &Image| old.to_rgba8().map(|p| p.as_bytes().to_vec()) == icon.to_rgba8().map(|p| p.as_bytes().to_vec());
+            if !host.is_empty() && !s.icons.get(&host).is_some_and(same) {
                 save_icon(&s.profile, &host, &icon);
             }
             s.icons.insert(host, icon);
             show_pinned(w, s);
         }
-        Event::PinnedIcons(icons) => {
+        Event::SavedIcons(icons) => {
             for (host, pixels) in icons {
-                s.icons.entry(host).or_insert_with(|| Image::from_rgba8_premultiplied(pixels));
+                s.icons.insert(host, Image::from_rgba8_premultiplied(pixels));
             }
             show_pinned(w, s);
         }
@@ -2305,6 +2379,50 @@ fn show_permissions(w: &AppWindow, s: &State) {
     w.set_permissions(model(vec![name("perm-location"), name("perm-notifications"), name("perm-camera")]));
 }
 
+fn midnight() -> u64 {
+    let now = chrono::Local::now();
+    now.date_naive().and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(chrono::Local).earliest()).map_or(0, |t| t.timestamp() as u64)
+}
+
+/// Fills the History page with what matches its search field.
+fn show_history(w: &AppWindow, s: &mut State) {
+    let ui = w.global::<Ui>();
+    let query = ui.get_history_query();
+    let row = |url: &str, title: &str| {
+        let (letter, tint) = tile(url, title);
+        HistoryRow { title: if title.is_empty() { url } else { title }.into(), letter, tint, picture: s.icon(url), ..Default::default() }
+    };
+    let (rows, urls): (Vec<_>, Vec<_>) = if ui.get_history_view() == 1 {
+        let sites = s.store.most_visited().into_iter().filter(|site| search::score(&query, &site.top.title, &site.host).is_some());
+        sites
+            .map(|site| {
+                let note = if site.visits == 1 { "1 visit".into() } else { format!("{} visits", site.visits) };
+                (HistoryRow { detail: site.top.title.as_str().into(), note: note.into(), ..row(&site.top.url, &site.host) }, site.top.url.clone())
+            })
+            .unzip()
+    } else {
+        let today = chrono::Local::now().date_naive();
+        let mut last = String::new();
+        let pages = s.store.history.iter().rev().filter(|p| search::score(&query, &p.title, &p.url).is_some());
+        pages
+            .map(|p| {
+                let time = chrono::DateTime::from_timestamp(p.time as i64, 0).unwrap_or_default().with_timezone(&chrono::Local);
+                let day = match (today - time.date_naive()).num_days() {
+                    0 => "Today".to_string(),
+                    1 => "Yesterday".to_string(),
+                    _ => time.format(if time.date_naive().format("%Y").to_string() == today.format("%Y").to_string() { "%A, %-d %B" } else { "%-d %B %Y" }).to_string(),
+                };
+                let section = if day == last { String::new() } else { day.clone() };
+                last = day;
+                let host = shield::host_of(&p.url);
+                (HistoryRow { section: section.into(), detail: host.into(), note: time.format("%H:%M").to_string().into(), ..row(&p.url, &p.title) }, p.url.clone())
+            })
+            .unzip()
+    };
+    s.history_rows = urls;
+    ui.set_history(model(rows));
+}
+
 fn show_start_page(w: &AppWindow, s: &State) {
     use chrono::Timelike;
     let time = chrono::Local::now();
@@ -2359,6 +2477,8 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
     }
     tabs.sort_by_key(|(rank, ..)| std::cmp::Reverse(*rank));
 
+    let now = now();
+    let used: HashMap<_, _> = s.store.history.iter().map(|p| (&p.url, (p.rank(now) * 1000.0) as u64)).collect();
     let mut pages = Vec::new();
     let mut seen = HashSet::new();
     let sources = [(BOOKMARKS, "result-bookmarks", &s.store.bookmarks, "Bookmark"), (HISTORY, "result-history", &s.store.history, "")];
@@ -2368,7 +2488,9 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
                 if let Some(score) = search::score(query, &p.title, &p.url)
                     && seen.insert(&p.url)
                 {
-                    pages.push(((score, p.time), Hit { note: note.into(), ..page_line(&p.title, &p.url) }, Action::Open(p.url.clone())));
+                    // The lists show the newest first. Everywhere else, pages used more come first.
+                    let order = if filter != ALL && query.is_empty() { p.time } else { used.get(&p.url).copied().unwrap_or(0) };
+                    pages.push(((score, order), Hit { note: note.into(), ..page_line(&p.title, &p.url) }, Action::Open(p.url.clone())));
                 }
             }
         }
