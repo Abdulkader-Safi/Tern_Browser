@@ -37,11 +37,13 @@ $4
 PLIST
 }
 
-if [ ! -d "$contents/Frameworks/$framework" ]; then
-    # Newest first, because an updated engine leaves the old download behind.
-    source=$(ls -td target/$profile/build/cef-dll-sys*/out/cef_*/"$framework" target/$profile/build/cef-dll-sys/*/out/cef_*/"$framework" 2>/dev/null | head -1)
-    [ -n "$source" ] || { echo "Chromium was not downloaded, run cargo clean and try again" >&2; exit 1; }
+# Newest first, because an updated engine leaves the old download behind.
+source=$(ls -td target/$profile/build/cef-dll-sys*/out/cef_*/"$framework" target/$profile/build/cef-dll-sys/*/out/cef_*/"$framework" 2>/dev/null | head -1)
+[ -n "$source" ] || { echo "Chromium was not downloaded, run cargo clean and try again" >&2; exit 1; }
+if [ "$(cat "$app.engine" 2>/dev/null)" != "$source" ]; then
+    rm -rf "$contents/Frameworks/$framework"
     cp -Rc "$source" "$contents/Frameworks/"
+    echo "$source" > "$app.engine"
 fi
 
 plist "$contents" Tern app.tern.browser "<key>NSCameraUsageDescription</key><string>A site you allowed wants to use the camera.</string>
