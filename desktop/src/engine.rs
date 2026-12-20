@@ -33,6 +33,11 @@ pub enum Event {
     #[cfg(target_os = "macos")]
     Frame(TabId, bool, crate::frames::Frame),
     PopupRect(TabId, Option<[f32; 4]>),
+    /// What another browser had.
+    Imported(Box<crate::import::Found>),
+    /// Cookies of that browser for the Space with this folder. None if the person said no.
+    #[cfg(target_os = "macos")]
+    SignIns(&'static str, usize, Option<Vec<crate::import::Cookie>>),
     Loading { tab: TabId, loading: bool, back: bool, forward: bool },
     Url(TabId, String),
     Title(TabId, String),
@@ -428,6 +433,33 @@ fn page_settings() -> BrowserSettings {
 pub fn create_browser(tab: TabId, space: usize, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
     let window = WindowInfo { shared_texture_enabled: cfg!(target_os = "macos") as _, ..WindowInfo::default().set_as_windowless(parent) };
     browser_host_create_browser(Some(&window), Some(&mut new_client(tab, space, view)), Some(&url.into()), Some(&page_settings()), None, Some(context));
+}
+
+/// Puts a cookie of another browser in a Space. Returns false if Chromium will not have it.
+#[cfg(target_os = "macos")]
+pub fn add_cookie(context: &RequestContext, c: &crate::import::Cookie) -> bool {
+    use sys::cef_cookie_same_site_t::*;
+    let same_site = match c.same_site {
+        0 => CEF_COOKIE_SAME_SITE_NO_RESTRICTION,
+        1 => CEF_COOKIE_SAME_SITE_LAX_MODE,
+        2 => CEF_COOKIE_SAME_SITE_STRICT_MODE,
+        _ => CEF_COOKIE_SAME_SITE_UNSPECIFIED,
+    };
+    let url = format!("{}://{}{}", if c.secure { "https" } else { "http" }, c.host.trim_start_matches('.'), c.path);
+    let cookie = Cookie {
+        name: c.name.as_str().into(),
+        value: c.value.as_str().into(),
+        // Without a dot in front it is for that one host, and has no domain.
+        domain: if c.host.starts_with('.') { c.host.as_str().into() } else { Default::default() },
+        path: c.path.as_str().into(),
+        secure: c.secure as _,
+        httponly: c.http_only as _,
+        has_expires: (c.expires > 0) as _,
+        expires: Basetime { val: c.expires },
+        same_site: same_site.into(),
+        ..Default::default()
+    };
+    context.cookie_manager(None).is_some_and(|all| all.set_cookie(Some(&url.as_str().into()), Some(&cookie), None) == 1)
 }
 
 pub fn with_host(browser: &Browser, f: impl FnOnce(BrowserHost)) {

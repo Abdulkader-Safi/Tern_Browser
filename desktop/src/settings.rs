@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 /// Options that do something today. Every other one is shown as "Not available yet".
 const WORKING: &[&str] = &[
-    "startup", "start-pinned", "start-continue", "start-devices", "start-report", "import",
+    "startup", "start-pinned", "start-continue", "start-devices", "start-report",
     "theme", "accent", "tab-layout", "sidebar-side", "compact", "full-address", "zoom", "font-size",
     "archive-after", "keep-media", "new-tab-position", "after-close", "space-cookies",
     "search-engine", "result-tabs", "result-history", "result-bookmarks", "result-actions", "result-calculator",
@@ -56,6 +56,27 @@ pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
                 .collect();
             rows.push(SettingRow { desc: "A Space has its own tabs, and its own cookies and logins.".into(), ..row("new-space".into(), "Add a Space", "Add", RowKind::Secondary) });
             rows.extend(section.rows.iter().filter(|r| r.key == "space-cookies"));
+            section.rows = ModelRc::new(VecModel::from(rows));
+            page.sections.set_row_data(i, section);
+        }
+    }
+}
+
+/// Lists the browsers there are to import from.
+pub fn show_browsers(window: &AppWindow, names: &[&str]) {
+    for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "general") {
+        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "IMPORT") {
+            let row = |key: String, title: String, desc: &str| SettingRow { kind: RowKind::Secondary, key: key.into(), title: title.into(), desc: desc.into(), value: "Import".into(), ..Default::default() };
+            let mut rows = Vec::new();
+            for (i, name) in names.iter().enumerate() {
+                rows.push(row(format!("import-{i}"), format!("Import from {name}"), "Bookmarks, history, open tabs, and the extensions that are turned on. Saved passwords cannot be imported yet."));
+                if cfg!(target_os = "macos") {
+                    rows.push(row(format!("sign-ins-{i}"), format!("Copy sign-ins from {name}"), "Its cookies, to the Space you are in. macOS asks you first. Some sites will still want you to sign in."));
+                }
+            }
+            if rows.is_empty() {
+                rows.push(SettingRow { kind: RowKind::Info, title: "No browser to import from was found".into(), ..Default::default() });
+            }
             section.rows = ModelRc::new(VecModel::from(rows));
             page.sections.set_row_data(i, section);
         }

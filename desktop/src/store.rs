@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const HISTORY_LIMIT: usize = 5000;
+pub const HISTORY_LIMIT: usize = 5000;
 const FIRST_SPACES: [(&str, u32); 3] = [("Personal", 0xff5a36), ("Work", 0x2563eb), ("Study", 0x12a150)];
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -187,15 +187,15 @@ impl Store {
     }
 }
 
-/// Browsers on this computer whose bookmarks Tern can read.
+/// Browsers on this computer that Tern can import from, with the `Bookmarks` file of each.
 pub fn installed_browsers() -> Vec<(&'static str, PathBuf)> {
     let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return vec![] };
-    let (base, all): (_, [(&str, &str); 4]) = if cfg!(target_os = "macos") {
-        ("Library/Application Support", [("Chrome", "Google/Chrome"), ("Edge", "Microsoft Edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "Vivaldi")])
+    let (base, all): (_, [(&str, &str); 5]) = if cfg!(target_os = "macos") {
+        ("Library/Application Support", [("Chrome", "Google/Chrome"), ("Edge", "Microsoft Edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "Vivaldi"), ("Dia", "Dia/User Data")])
     } else if cfg!(windows) {
-        ("AppData/Local", [("Chrome", "Google/Chrome/User Data"), ("Edge", "Microsoft/Edge/User Data"), ("Brave", "BraveSoftware/Brave-Browser/User Data"), ("Vivaldi", "Vivaldi/User Data")])
+        ("AppData/Local", [("Chrome", "Google/Chrome/User Data"), ("Edge", "Microsoft/Edge/User Data"), ("Brave", "BraveSoftware/Brave-Browser/User Data"), ("Vivaldi", "Vivaldi/User Data"), ("Dia", "Dia/User Data")])
     } else {
-        (".config", [("Chrome", "google-chrome"), ("Edge", "microsoft-edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "vivaldi")])
+        (".config", [("Chrome", "google-chrome"), ("Edge", "microsoft-edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "vivaldi"), ("Dia", "dia")])
     };
     // "Default", "Profile 3" and so on. The one used last has the newest file.
     let newest = |dir: PathBuf| {

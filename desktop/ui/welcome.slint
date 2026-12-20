@@ -11,7 +11,7 @@ export component Welcome inherits Rectangle {
     private property <int> step;
     private property <[int]> picks: [0, 0, 0, 0];
     private property <[Step]> steps: [
-        { nav: "Bring your stuff", title: "Bring your stuff with you", body: browsers.length > 0 ? "Tern found these browsers on this computer. Pick one and we copy your bookmarks. Nothing leaves your device." : "Tern found no other browser it can import from on this computer.", choices: browsers },
+        { nav: "Bring your stuff", title: "Bring your stuff with you", body: browsers.length > 0 ? "Tern found these browsers on this computer. Pick one and we copy your bookmarks, history, open tabs and extensions. Nothing leaves your device." : "Tern found no other browser it can import from on this computer.", choices: browsers },
         { nav: "Pick a search engine", title: "Pick a search engine", body: "Used in the address bar and the command bar.", choices: [
             { title: "Google", detail: "google.com", letter: "G", tint: #1a73e8 },
             { title: "DuckDuckGo", detail: "duckduckgo.com", letter: "D", tint: #de5833 },

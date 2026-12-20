@@ -1334,6 +1334,7 @@ impl App {
                 w.global::<KeyNames>().on_local(|keys| keys.replace("Ctrl", "Cmd").replace("Alt", "Option").into());
             }
             ui.set_dev_tools(s.on("dev-tools"));
+            settings::show_browsers(w, &store::installed_browsers().into_iter().map(|(name, _)| name).collect::<Vec<_>>());
             let browsers = store::installed_browsers().into_iter().map(|(name, path)| {
                 let count = std::fs::read_to_string(path).ok().and_then(|j| store::read_bookmarks(&j)).map_or(0, |b| b.len());
                 let tint = match name { "Chrome" => 0x1a73e8, "Edge" => 0x0f7b5f, _ => 0xff7139 };
@@ -2533,19 +2534,27 @@ impl App {
         self.focus_page();
     }
 
+    /// Reads another browser's things. They arrive in `Event::Imported`.
     fn import(&self, browser: usize) {
-        let found = store::installed_browsers().into_iter().nth(browser);
-        let pages = found.as_ref().and_then(|(_, path)| std::fs::read_to_string(path).ok()).and_then(|json| store::read_bookmarks(&json));
-        let (Some((name, _)), Some(pages)) = (found, pages) else { return self.notice("Nothing to import was found") };
-        let added = self.with(|_, s| {
-            let known: HashSet<_> = s.store.bookmarks.iter().map(|b| b.url.clone()).collect();
-            let before = s.store.bookmarks.len();
-            s.store.bookmarks.extend(pages.into_iter().filter(|p| !known.contains(&p.url)));
-            s.dirty = true;
-            s.store.bookmarks.len() - before
+        let Some((name, bookmarks)) = store::installed_browsers().into_iter().nth(browser) else { return self.notice("Nothing to import was found") };
+        self.notice(&format!("Importing from {name}..."));
+        // A long history takes a moment.
+        std::thread::spawn(move || {
+            let profile = bookmarks.parent().unwrap_or(&bookmarks);
+            engine::send(Event::Imported(Box::new(crate::import::read(name, profile, store::HISTORY_LIMIT))));
         });
-        self.notice(&format!("{added} bookmarks imported from {name}"));
-        self.sync();
+    }
+
+    /// Copies the cookies of another browser to the Space on screen, so its sites know you.
+    #[cfg(target_os = "macos")]
+    fn import_sign_ins(&self, browser: usize) {
+        let Some((name, bookmarks)) = store::installed_browsers().into_iter().nth(browser) else { return };
+        let folder = self.with(|_, s| s.source().folder);
+        // Waits for the question macOS asks.
+        std::thread::spawn(move || {
+            let profile = bookmarks.parent().unwrap_or(&bookmarks);
+            engine::send(Event::SignIns(name, folder, crate::import::cookies(name, profile)));
+        });
     }
 
     fn setting_button(&self, key: &str) {
@@ -2559,7 +2568,9 @@ impl App {
         }
         self.with(|_, s| s.armed.0.clear());
         match key {
-            "import" => self.import(0),
+            _ if key.starts_with("import-") => self.import(key[7..].parse().unwrap_or(0)),
+            #[cfg(target_os = "macos")]
+            _ if key.starts_with("sign-ins-") => self.import_sign_ins(key[9..].parse().unwrap_or(0)),
             "load-extension" => extensions::load(self.with(|_, s| s.source().folder)),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             _ if key.starts_with("ext-") => {
@@ -2705,6 +2716,32 @@ fn leave_popup(ui: &Ui) {
 fn handle(w: &AppWindow, s: &mut State, event: Event) {
     let ui = w.global::<Ui>();
     match event {
+        Event::Imported(found) => {
+            let known: HashSet<_> = s.store.bookmarks.iter().map(|b| b.url.clone()).collect();
+            let before = s.store.bookmarks.len();
+            s.store.bookmarks.extend(found.bookmarks.into_iter().filter(|p| !known.contains(&p.url)));
+            let bookmarks = s.store.bookmarks.len() - before;
+            let pages = crate::import::merge_history(&mut s.store.history, found.history, store::HISTORY_LIMIT);
+            let open: HashSet<_> = s.tabs().iter().map(|t| t.url.clone()).collect();
+            let mut tabs = 0;
+            // They load when they are chosen.
+            for (url, title) in found.tabs.into_iter().filter(|(url, _)| !open.contains(url)) {
+                let tab = s.new_tab(PageKind::Web, &url, &title);
+                s.add(tab, false);
+                tabs += 1;
+            }
+            let extensions = found.extensions.iter().filter(|id| !extensions::is_shared(&s.profile, id) && extensions::share(&s.profile, id, true).is_ok()).count();
+            s.dirty = true;
+            let later = if extensions > 0 { " The extensions arrive when Tern starts again." } else { "" };
+            notice(w, &format!("From {}: {bookmarks} bookmarks, {pages} pages of history, {tabs} tabs and {extensions} extensions.{later}", found.browser));
+        }
+        #[cfg(target_os = "macos")]
+        Event::SignIns(browser, folder, cookies) => {
+            let context = s.spaces.iter().find(|space| space.folder == folder).and_then(|space| space.context.as_ref());
+            let (Some(cookies), Some(context)) = (cookies, context) else { return notice(w, &format!("The sign-ins from {browser} were not copied")) };
+            let sites: HashSet<_> = cookies.iter().filter(|c| engine::add_cookie(context, c)).map(|c| c.host.trim_start_matches('.')).collect();
+            notice(w, &format!("Cookies of {} sites came over from {browser}. Reload a page to use them.", sites.len()));
+        }
         Event::ContextReady(folder) => {
             if let Some(at) = s.spaces.iter().position(|space| space.folder == folder) {
                 s.spaces[at].ready = true;
