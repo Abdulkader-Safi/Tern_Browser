@@ -50,7 +50,7 @@ Long articles you left halfway are listed with how far you got. It can't make yo
 
 ![The start page with two half-read articles](docs/screenshots/start.png)
 
-There are also light and dark themes, find in page, downloads, page zoom, bookmark import from Chrome, Edge, Brave and Vivaldi, and 17 pages of settings for people who open settings first.
+There are also light and dark themes, find in page, downloads, page zoom, import from Chrome, Edge, Brave, Vivaldi and Dia, and 17 pages of settings for people who open settings first.
 
 ## How private is it?
 
@@ -84,6 +84,8 @@ You need Rust 1.95 or newer, Xcode's command line tools and CMake. The first bui
 
     cd desktop
     ./run-mac.sh
+
+To have it in your Applications folder, run `./run-mac.sh --install`.
 
 Run the tests with `cargo test` in the same folder.
 

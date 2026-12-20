@@ -1,13 +1,15 @@
 #!/bin/sh
 # Builds Tern, puts it in an app bundle with Chromium, and starts it.
-# Usage: ./run-mac.sh [--release] [--build-only]
+# Usage: ./run-mac.sh [--release] [--build-only] [--install]
+# --install puts it in Applications instead of starting it.
 set -e
 cd "$(dirname "$0")"
-profile=debug flag= run=yes
+profile=debug flag= run=yes install=
 for arg; do
     case $arg in
         --release) profile=release flag=--release ;;
         --build-only) run= ;;
+        --install) run= install=yes ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -16,7 +18,7 @@ cargo build $flag
 app=target/$profile/Tern.app
 contents=$app/Contents
 framework="Chromium Embedded Framework.framework"
-mkdir -p "$contents/MacOS" "$contents/Frameworks"
+mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
 
 # plist <folder> <program> <bundle id> <extra keys>
 plist() {
@@ -46,7 +48,10 @@ if [ "$(cat "$app.engine" 2>/dev/null)" != "$source" ]; then
     echo "$source" > "$app.engine"
 fi
 
-plist "$contents" Tern app.tern.browser "<key>NSCameraUsageDescription</key><string>A site you allowed wants to use the camera.</string>
+cp assets/app-icon.icns "$contents/Resources/Tern.icns"
+plist "$contents" Tern app.tern.browser "<key>CFBundleIconFile</key><string>Tern</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSCameraUsageDescription</key><string>A site you allowed wants to use the camera.</string>
 <key>NSMicrophoneUsageDescription</key><string>A site you allowed wants to use the microphone.</string>
 <key>NSLocationUsageDescription</key><string>A site you allowed wants to know where you are.</string>"
 rm -f "$contents/MacOS/Tern"
@@ -68,5 +73,14 @@ codesign --verify "$contents/Frameworks/$framework" 2>/dev/null || sign --deep "
 for helper in "$contents/Frameworks/"*.app; do sign "$helper"; done
 sign "$app"
 codesign --verify --strict "$app"
+
+if [ -n "$install" ]; then
+    # Beside the old one first, so a copy that fails leaves that one alone.
+    rm -rf /Applications/Tern.app.new
+    cp -Rc "$app" /Applications/Tern.app.new
+    rm -rf /Applications/Tern.app
+    mv /Applications/Tern.app.new /Applications/Tern.app
+    echo "Tern is in Applications"
+fi
 
 [ -z "$run" ] || exec "$contents/MacOS/Tern"
