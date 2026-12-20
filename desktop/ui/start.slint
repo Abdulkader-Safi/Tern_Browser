@@ -145,7 +145,7 @@ export component StartPage inherits Rectangle {
                                         }
                                     }
                                 }
-                                Press { label: item.title; clicked => { Browser.open(item.url, self.modified); } middle-clicked => { Browser.open-behind(item.url); } }
+                                Press { label: item.title; clicked => { Browser.resume(item.url); Browser.open(item.url, self.modified); } middle-clicked => { Browser.resume(item.url); Browser.open-behind(item.url); } }
                             }
                         }
                         if Browser.show-devices: Card {

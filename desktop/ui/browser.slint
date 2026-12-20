@@ -170,6 +170,8 @@ export global Browser {
     callback open-url(url: string);
     // Keeps the current tab in front.
     callback open-behind(url: string);
+    // The page at `url` should open where the reader left it.
+    callback resume(url: string);
     callback move-tab(from: int, to: int);
     // Right click on a "tab", "pin", "space", "hit", "history", "star" or "tabs", the empty part of the list.
     callback menu(what: string, index: int, x: length, y: length);

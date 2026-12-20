@@ -190,6 +190,8 @@ pub struct State {
     /// Site icons seen since Tern started, by host.
     icons: HashMap<String, Image>,
     find_text: String,
+    /// A page from "Continue reading" that is on its way.
+    resume: String,
     actions: Vec<Action>,
     downloads: Vec<DownloadEntry>,
     /// Oldest first, so the one on screen never changes under the pointer.
@@ -847,6 +849,7 @@ impl App {
             closed: Vec::new(),
             icons: HashMap::new(),
             find_text: String::new(),
+            resume: String::new(),
             actions: Vec::new(),
             downloads,
             questions: Vec::new(),
@@ -1220,6 +1223,7 @@ impl App {
         on!(on_select_space, |app, i| app.go_to_space(i as usize));
         on!(on_open_url, |app, url| app.navigate(&url, false));
         on!(on_open_behind, |app, url| app.change(|_, s| s.open_behind(&url)));
+        on!(on_resume, |app, url| app.with(|_, s| s.resume = url.into()));
         on!(on_move_tab, |app, from, to| app.change(|_, s| {
             let tabs = &mut s.spaces[s.space].tabs;
             if (from as usize) < tabs.len() {
@@ -2286,6 +2290,14 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             if !loading {
                 apply_zoom(tab);
                 let (url, title, ok) = (tab.url.clone(), tab.title.clone(), tab.opened);
+                if ok && s.resume == url {
+                    s.resume.clear();
+                    let progress = s.store.history.iter().find(|p| p.url == url).map_or(0.0, |p| p.progress);
+                    if let Some(browser) = s.tab(id).and_then(|t| t.browser.clone()) {
+                        let script = format!("{{const d=document.scrollingElement;d.scrollTo({{top:{progress}*(d.scrollHeight-innerHeight),behavior:'instant'}})}}");
+                        engine::evaluate(id, &browser, 0, &script);
+                    }
+                }
                 if ok && url.starts_with("http") && !title.starts_with("view-source:") {
                     s.store.visit(&url, &title);
                     s.dirty = true;
