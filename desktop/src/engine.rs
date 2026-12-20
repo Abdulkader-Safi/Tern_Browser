@@ -574,7 +574,7 @@ wrap_life_span_handler! {
         ) -> c_int {
             let url = text(url);
             // Pages may not open tabs on their own, only in answer to a click.
-            if user_gesture == 1 && !url.is_empty() && url != "about:blank" {
+            if user_gesture == 1 && shield::is_web(&url) {
                 send(Event::Open { from: self.tab, url, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
             }
             1

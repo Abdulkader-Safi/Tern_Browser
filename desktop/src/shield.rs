@@ -115,6 +115,11 @@ pub fn host_of(url: &str) -> String {
     Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default()
 }
 
+/// Pages may only open web addresses. `file:`, `chrome:` and the rest are for the person to type.
+pub fn is_web(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
 fn under(host: &str, domain: &str) -> bool {
     host == domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.'))
 }
@@ -200,6 +205,14 @@ pub fn is_local(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_count_as_web() {
+        assert!(is_web("https://a.com/") && is_web("HTTP://a.com"));
+        for url in ["file:///etc/passwd", "chrome://settings", "view-source:https://a.com", "javascript:1", "data:text/html,x", "tern://settings", "about:blank", ""] {
+            assert!(!is_web(url), "{url}");
+        }
+    }
 
     // One test, because the lists and settings are shared by the whole process.
     #[test]
