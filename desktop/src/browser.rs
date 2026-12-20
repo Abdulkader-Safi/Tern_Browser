@@ -65,6 +65,8 @@ struct Tab {
     /// Load even while in the background.
     eager: bool,
     shown: bool,
+    /// The page at `url` is the one on screen, not one that is still on its way.
+    opened: bool,
 }
 
 struct SpaceTabs {
@@ -375,6 +377,7 @@ impl State {
             creating: false,
             eager: false,
             shown: false,
+            opened: false,
         }
     }
 
@@ -410,7 +413,7 @@ impl State {
         if let Some(tab) = self.tab(id)
             && let Some(browser) = tab.browser.take()
         {
-            (tab.shown, tab.loading, tab.eager) = (false, false, false);
+            (tab.shown, tab.loading, tab.eager, tab.opened) = (false, false, false, false);
             engine::with_host(&browser, |host| host.close_browser(1));
             engine::forget(id);
         }
@@ -451,7 +454,11 @@ impl State {
             tab.title = shield::host_of(url);
         }
         tab.kind = PageKind::Web;
-        tab.url = url.into();
+        // The page before stays on screen until the new one arrives, and it may never arrive.
+        // `Event::Url` brings the new address, so an old page is never shown under it.
+        if !tab.opened {
+            tab.url = url.into();
+        }
         tab.error.clear();
         tab.insecure = false;
         tab.loading = true;
@@ -2049,7 +2056,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             (tab.loading, tab.back, tab.forward) = (loading, back, forward);
             if !loading {
                 apply_zoom(tab);
-                let (url, title, ok) = (tab.url.clone(), tab.title.clone(), tab.error.is_empty());
+                let (url, title, ok) = (tab.url.clone(), tab.title.clone(), tab.opened);
                 if ok && url.starts_with("http") && !title.starts_with("view-source:") {
                     s.store.visit(&url, &title);
                     s.dirty = true;
@@ -2068,6 +2075,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             }
             tab.error.clear();
             tab.url = url;
+            tab.opened = true;
             s.dirty = true;
             if moved {
                 // The site that asked is gone.
@@ -2127,6 +2135,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 r => format!("{host} could not be opened. ({r})"),
             };
             tab.url = url;
+            tab.opened = false;
             tab.title = host;
             tab.loading = false;
             // Tern stopped this one itself, so the page before is still alive. Without this it
@@ -2153,7 +2162,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             let here = std::mem::replace(&mut s.space, space);
             // The page that opened this can write in it until it loads, so do not show the
             // address it is going to before it is there.
-            let tab = Tab { id, view, creating: true, loading: true, ..s.new_tab(PageKind::Web, "about:blank", "New tab") };
+            let tab = Tab { id, view, creating: true, loading: true, opened: true, ..s.new_tab(PageKind::Web, "about:blank", "New tab") };
             let next = s.option("new-tab-position") == 0;
             s.add(tab, next);
             if !background {
