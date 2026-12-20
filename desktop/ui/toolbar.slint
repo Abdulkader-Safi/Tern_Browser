@@ -1,0 +1,208 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Browser, Overlay, PageKind, SidebarMode, Tab } from "browser.slint";
+import { Settings } from "settings-data.slint";
+import { Label, SmallLabel, Icon, IconButton, Press, Favicon } from "components.slint";
+
+component AddressBar inherits Rectangle {
+    private property <bool> web: Browser.current.kind == PageKind.web;
+    height: web || Browser.compact ? 36px : 40px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line-default;
+    background: Theme.bg-surface;
+    clip: true;
+
+    Press { radius: 10px; label: "Address bar"; mouse-cursor: text; clicked => { Browser.open-command(Browser.current.url); } }
+
+    HorizontalLayout {
+        padding-left: web ? 6px : 12px;
+        padding-right: 8px;
+        spacing: 8px;
+        if web: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                private property <bool> paused: Browser.current.shield-paused;
+                height: 24px;
+                border-radius: 7px;
+                background: paused ? Theme.bg-sunken : Theme.status-success-soft;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { icon: Icons.shield; size: 15px; tint: paused ? Theme.text-muted : Theme.status-success; }
+                    }
+                    SmallLabel {
+                        text: paused ? "Off" : Browser.current.blocked;
+                        font-weight: 500;
+                        color: paused ? Theme.text-muted : Theme.status-success;
+                        vertical-alignment: center;
+                    }
+                }
+                Press { radius: 7px; label: "Shield"; clicked => { Browser.toggle-overlay(Overlay.shield); } }
+            }
+        }
+        if !web: VerticalLayout { alignment: center; Icon { icon: Icons.search; tint: Theme.text-muted; } }
+        if !web: Label {
+            text: Browser.current.kind == PageKind.settings ? "tern://settings/" + Settings.pages[Settings.page].slug : "Search or enter an address";
+            color: Theme.text-muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if web: HorizontalLayout {
+            horizontal-stretch: 1;
+            Label { text: Browser.current.host; vertical-alignment: center; horizontal-stretch: 0; }
+            Label {
+                text: Browser.current.path;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+            }
+        }
+        if web: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                Icon { icon: Icons.star; tint: Browser.current.bookmarked ? Theme.accent-default : Theme.text-muted; }
+                Press {
+                    label: Browser.current.bookmarked ? "Remove bookmark" : "Bookmark this page";
+                    clicked => { Browser.toggle-bookmark(); }
+                }
+            }
+        }
+    }
+
+    // Loading bar
+    if web && Browser.current.loading: Rectangle {
+        property <float> t: mod(animation-tick(), 1200ms) / 1200ms;
+        y: parent.height - 2px;
+        height: 2px;
+        width: parent.width * 0.3;
+        x: -self.width + (parent.width + self.width) * t;
+        background: Theme.accent-default;
+    }
+}
+
+export component Toolbar inherits Rectangle {
+    height: Browser.current.kind == PageKind.web || Browser.compact ? 52px : 56px;
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Browser.drag-window(); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: Browser.window-buttons && !Browser.horizontal-tabs && Browser.sidebar == SidebarMode.hidden ? 78px : 4px;
+        padding-right: 4px;
+        spacing: 4px;
+        if !Browser.horizontal-tabs && Browser.sidebar == SidebarMode.hidden: VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.sidebar; label: "Show sidebar"; clicked => { Browser.hide-sidebar(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.chevron-left; label: "Back"; enabled: Browser.current.can-back; clicked => { Browser.back(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.chevron-right; label: "Forward"; enabled: Browser.current.can-forward; clicked => { Browser.forward(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Browser.current.loading ? Icons.x : Icons.reload;
+                label: Browser.current.loading ? "Stop" : "Reload";
+                enabled: Browser.current.kind == PageKind.web;
+                clicked => { Browser.reload(); }
+            }
+        }
+        VerticalLayout { horizontal-stretch: 1; alignment: center; AddressBar { } }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.split;
+                label: "Split view";
+                tint: Browser.split >= 0 ? Theme.accent-default : Theme.text-secondary;
+                clicked => { Browser.toggle-split(); }
+            }
+        }
+        if Browser.horizontal-tabs: VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.download; label: "Downloads"; clicked => { Browser.toggle-overlay(Overlay.downloads); } }
+        }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.blocks; label: "Extensions"; clicked => { Browser.open-settings("extensions"); } } }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.user; label: "Account"; clicked => { Browser.open-settings("sync-devices"); } } }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.more; label: "Menu"; clicked => { Browser.toggle-overlay(Overlay.menu); } } }
+    }
+}
+
+component StripTab inherits Rectangle {
+    in property <Tab> tab;
+    in property <int> index;
+    private property <bool> active: index == Browser.active;
+    preferred-width: 196px;
+    max-width: 196px;
+    min-width: 44px;
+    horizontal-stretch: 1;
+    height: 34px;
+    border-radius: 9px;
+    background: active ? Theme.bg-surface : press.has-hover ? Theme.bg-hover : transparent;
+    press := Press { radius: 9px; label: tab.title; clicked => { Browser.select-tab(root.index); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; Favicon { letter: tab.letter; tint: tab.tint; picture: tab.icon; } }
+        Label {
+            text: tab.title;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            vertical-alignment: center;
+            font-weight: active ? 500 : 400;
+            color: active ? Theme.text-primary : Theme.text-secondary;
+        }
+        if active || press.has-hover || close.has-hover: VerticalLayout {
+            alignment: center;
+            Icon { icon: Icons.x; size: 14px; tint: Theme.text-muted; }
+        }
+    }
+    Rectangle {
+        x: parent.width - 28px;
+        width: 28px;
+        close := Press { label: "Close " + tab.title; clicked => { Browser.close-tab(root.index); } }
+    }
+}
+
+export component TabStrip inherits Rectangle {
+    height: 42px;
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Browser.drag-window(); }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-left: Browser.window-buttons ? 80px : 12px;
+        padding-right: 12px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 22px;
+                height: 20px;
+                border-radius: 8px;
+                background: Theme.bg-hover;
+                Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Browser.spaces[Browser.space].tint; }
+                Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } }
+            }
+        }
+        for tab[i] in Browser.tabs: StripTab { tab: tab; index: i; }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.plus; size: 16px; tint: Theme.text-muted; label: "New tab"; clicked => { Browser.new-tab(); } } }
+        Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 100; }
+    }
+}

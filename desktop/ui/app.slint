@@ -1,9 +1,143 @@
-import { SettingsView } from "settings.slint";
-import { Settings } from "settings-data.slint";
 import { Theme } from "theme.slint";
-export { Settings, Theme }
+import { Icons } from "icons.slint";
+import { KeyNames } from "components.slint";
+import { Settings } from "settings-data.slint";
+import { Browser, Overlay, SidebarMode, PageKind } from "browser.slint";
+import { Sidebar } from "sidebar.slint";
+import { Toolbar, TabStrip } from "toolbar.slint";
+import { Pane } from "pages.slint";
+import { CommandBar, ShieldPanel, DownloadsPanel, MenuPanel, SpacesPanel, FindBar, Notice, PageMenuPanel, QuestionPanel } from "overlays.slint";
+import { Welcome, Choice } from "welcome.slint";
+
+export { Theme, Icons, Browser, KeyNames }
+export * from "settings-data.slint";
+
 export component AppWindow inherits Window {
-    preferred-width: 1280px;
-    preferred-height: 995px;
-    SettingsView { }
+    in property <[Choice]> browsers;
+    in property <bool> block-ads;
+    in property <bool> block-fingerprint;
+    in property <bool> block-banners;
+    in property <bool> upgrade-https;
+    in property <[string]> permissions;
+    private property <bool> vertical: !Browser.horizontal-tabs && Browser.sidebar != SidebarMode.hidden && !Browser.fullscreen;
+    private property <length> content-x: content.absolute-position.x;
+    private property <int> focus-request;
+
+    title: Browser.current.title == "" ? "Tern" : Browser.current.title;
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 720px;
+    min-height: 480px;
+    background: Theme.bg-chrome;
+    default-font-family: "Geist";
+
+    // Keys go to the page, or here when no page is showing.
+    public function focus-content() {
+        shortcuts.focus();
+        focus-request += 1;
+    }
+
+    private property <Overlay> overlay: Browser.overlay;
+    private property <bool> find-open: Browser.find-open;
+    changed overlay => { if (overlay == Overlay.none) { focus-content(); } }
+    changed find-open => { if (!find-open) { focus-content(); } }
+
+    forward-focus: shortcuts;
+    shortcuts := FocusScope {
+        KeyBinding { keys: @keys(Control + K); activated => { Browser.open-command(""); } }
+        KeyBinding { keys: @keys(Control + L); activated => { Browser.open-command(Browser.current.url); } }
+        KeyBinding { keys: @keys(Control + T); activated => { Browser.new-tab(); } }
+        KeyBinding { keys: @keys(Control + W); activated => { Browser.command("close-tab"); } }
+        KeyBinding { keys: @keys(Control + Shift + T); activated => { Browser.command("reopen-tab"); } }
+        KeyBinding { keys: @keys(Control + R); activated => { Browser.reload(); } }
+        KeyBinding { keys: @keys(Control + F); activated => { Browser.find-open = true; } }
+        KeyBinding { keys: @keys(Control + D); activated => { Browser.toggle-bookmark(); } }
+        KeyBinding { keys: @keys(Control + J); activated => { Browser.toggle-overlay(Overlay.downloads); } }
+        KeyBinding { keys: @keys(Control + "["); activated => { Browser.back(); } }
+        KeyBinding { keys: @keys(Control + "]"); activated => { Browser.forward(); } }
+        KeyBinding { keys: @keys(Control + ","); activated => { Browser.open-settings(""); } }
+        KeyBinding { keys: @keys(Control + Shift + S); activated => { Browser.hide-sidebar(); } }
+        KeyBinding { keys: @keys(Control + Shift + M); activated => { Browser.cycle-sidebar(); } }
+        KeyBinding { keys: @keys(Control + Shift? + "\\"); activated => { Browser.toggle-split(); } }
+        KeyBinding { keys: @keys(Control + Shift? + "|"); activated => { Browser.toggle-split(); } }
+        KeyBinding { keys: @keys(Control + Shift? + "+"); activated => { Browser.command("zoom-in"); } }
+        KeyBinding { keys: @keys(Control + "="); activated => { Browser.command("zoom-in"); } }
+        KeyBinding { keys: @keys(Control + "-"); activated => { Browser.command("zoom-out"); } }
+        KeyBinding { keys: @keys(Control + "0"); activated => { Browser.command("zoom-reset"); } }
+        KeyBinding { keys: @keys(Control + "1"); activated => { Browser.select-space(0); } }
+        KeyBinding { keys: @keys(Control + "2"); activated => { Browser.select-space(1); } }
+        KeyBinding { keys: @keys(Control + "3"); activated => { Browser.select-space(2); } }
+        KeyBinding { keys: @keys(Control + Alt + C); activated => { Browser.command("copy-address"); } }
+        KeyBinding { keys: @keys(Escape); activated => { Browser.overlay = Overlay.none; } }
+
+        VerticalLayout {
+            if Browser.horizontal-tabs && !Browser.fullscreen: TabStrip { }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if root.vertical && !Browser.sidebar-right: Sidebar { }
+                content := VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding-bottom: Browser.fullscreen ? 0px : 8px;
+                    padding-left: (root.vertical && !Browser.sidebar-right) || Browser.fullscreen ? 0px : 8px;
+                    padding-right: (root.vertical && Browser.sidebar-right) || Browser.fullscreen ? 0px : 8px;
+                    if !Browser.fullscreen: Toolbar { }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        vertical-stretch: 1;
+                        Pane {
+                            pane: 0;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            tab: Browser.tabs[Browser.active];
+                            focused: Browser.split >= 0 && Browser.focused-pane == 0;
+                            focus-request: root.focus-request;
+                        }
+                        if Browser.split >= 0: Pane {
+                            pane: 1;
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            tab: Browser.tabs[Browser.split];
+                            focused: Browser.focused-pane == 1;
+                        }
+                    }
+                }
+                if root.vertical && Browser.sidebar-right: Sidebar { }
+            }
+        }
+
+        if Browser.find-open: FindBar { x: root.width - self.width - 28px; y: content.absolute-position.y + 60px; }
+
+        // Clicking anywhere else closes the open panel.
+        if Browser.overlay != Overlay.none && Browser.overlay != Overlay.command: TouchArea {
+            clicked => { Browser.overlay = Overlay.none; }
+            scroll-event(event) => { accept }
+        }
+        if Browser.overlay == Overlay.shield: ShieldPanel {
+            x: min(root.content-x + 111px, root.width - self.width - 12px);
+            y: content.absolute-position.y + 50px;
+            block-ads: root.block-ads;
+            block-fingerprint: root.block-fingerprint;
+            block-banners: root.block-banners;
+            upgrade-https: root.upgrade-https;
+            permissions: root.permissions;
+        }
+        if Browser.overlay == Overlay.downloads: DownloadsPanel { x: root.width - self.width - 40px; y: content.absolute-position.y + 54px; }
+        if Browser.overlay == Overlay.menu: MenuPanel { x: root.width - self.width - 12px; y: content.absolute-position.y + 48px; }
+        if Browser.overlay == Overlay.spaces: SpacesPanel {
+            x: Browser.horizontal-tabs ? (Browser.window-buttons ? 80px : 12px) : Browser.sidebar-right ? root.width - self.width - 12px : 12px;
+            y: Browser.horizontal-tabs ? 42px : 176px;
+        }
+        if Browser.page-menu.open: TouchArea {
+            clicked => { Browser.choose-page-menu(-1); }
+            scroll-event(event) => { accept }
+        }
+        if Browser.page-menu.open: PageMenuPanel {
+            x: clamp(Browser.page-menu.x, 0px, root.width - self.width - 8px);
+            y: max(0px, min(Browser.page-menu.y, root.height - self.height - 8px));
+        }
+        if Browser.question.open: QuestionPanel { x: min(root.content-x + 111px, root.width - self.width - 12px); y: content.absolute-position.y + 50px; }
+        if Browser.overlay == Overlay.command: CommandBar { }
+        if Browser.notice != "": Notice { x: (root.width - self.width) / 2; y: root.height - 72px; }
+        if Browser.welcome: Welcome { browsers: root.browsers; }
+    }
 }

@@ -1,0 +1,114 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Browser, PageKind, Overlay, Tab, Frame } from "browser.slint";
+import { Label, Icon, Button, ButtonKind } from "components.slint";
+import { StartPage } from "start.slint";
+import { SettingsView } from "settings.slint";
+
+// A page rendered by Chromium. Slint shows the picture and passes input back.
+component WebView inherits Rectangle {
+    in property <Frame> frame;
+    in property <int> pane;
+    // Bumped by the window to move keyboard focus here.
+    in property <int> focus-request;
+    private property <[MouseCursor]> cursors: [default, pointer, text, ew-resize, ns-resize, grab, grabbing, not-allowed, crosshair, move, wait, none];
+    background: frame.page.width > 0 ? white : Theme.bg-surface;
+    clip: true;
+
+    changed focus-request => { keys.focus(); }
+    changed width => { Browser.resized(pane, self.width, self.height); }
+    changed height => { Browser.resized(pane, self.width, self.height); }
+    init => { Browser.resized(pane, self.width, self.height); if (Browser.overlay == Overlay.none && !Browser.find-open) { keys.focus(); } }
+
+    Image {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        source: frame.page;
+        image-fit: fill;
+    }
+    if frame.popup.width > 0: Image {
+        x: frame.popup-x;
+        y: frame.popup-y;
+        width: frame.popup-width;
+        height: frame.popup-height;
+        source: frame.popup;
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => { Browser.key(event, true) ? accept : reject }
+        key-released(event) => { Browser.key(event, false) ? accept : reject }
+        focus-gained => { Browser.focus-page(true); }
+        focus-lost => { Browser.focus-page(false); }
+    }
+    touch := TouchArea {
+        mouse-cursor: root.cursors[Browser.cursor];
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Browser.focused-pane = root.pane;
+                keys.focus();
+            }
+            Browser.pointer(root.pane, event, self.mouse-x, self.mouse-y);
+        }
+        scroll-event(event) => {
+            Browser.scroll(root.pane, event, self.mouse-x, self.mouse-y);
+            accept
+        }
+        changed has-hover => { if (!self.has-hover) { Browser.pointer-left(root.pane); } }
+    }
+}
+
+component ErrorPage inherits Rectangle {
+    in property <Tab> tab;
+    background: Theme.bg-canvas;
+    // Takes over the keyboard from the page it replaces, so shortcuts keep working.
+    FocusScope {
+        focus-on-click: false;
+        init => { if (Browser.overlay == Overlay.none && !Browser.find-open) { self.focus(); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        HorizontalLayout { alignment: center; Icon { icon: Icons.globe; size: 28px; tint: Theme.text-muted; } }
+        Label { text: "This page did not load"; font-size: 20px; lh: 28px; font-weight: 600; horizontal-alignment: center; }
+        Label { text: tab.error; color: Theme.text-secondary; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 8px;
+            spacing: 8px;
+            if tab.insecure: Button { text: "Open without encryption"; clicked => { Browser.command("allow-insecure"); } }
+            Button { text: "Try again"; kind: ButtonKind.primary; clicked => { Browser.reload(); } }
+        }
+    }
+}
+
+export component Pane inherits Rectangle {
+    in property <Tab> tab;
+    in property <int> pane;
+    in property <int> focus-request;
+    in property <bool> focused;
+    border-radius: 10px;
+    background: Theme.bg-surface;
+    Rectangle {
+        x: root.focused ? 2px : 1px;
+        y: self.x;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.x;
+        border-radius: 9px;
+        clip: true;
+        if tab.kind == PageKind.start: StartPage { }
+        if tab.kind == PageKind.settings: SettingsView { }
+        if tab.kind == PageKind.web && tab.error == "": WebView {
+            pane: root.pane;
+            frame: root.pane == 0 ? Browser.left : Browser.right;
+            focus-request: root.focus-request;
+        }
+        if tab.kind == PageKind.web && tab.error != "": ErrorPage { tab: root.tab; }
+    }
+    Rectangle {
+        border-radius: 10px;
+        border-width: root.focused ? 2px : 1px;
+        border-color: root.focused ? Theme.focus-default : Theme.line-default;
+    }
+}

@@ -1,0 +1,261 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Browser, Overlay, SidebarMode, Tab } from "browser.slint";
+import { Label, SmallLabel, Icon, IconButton, Press, Kbd, Favicon, LinkText } from "components.slint";
+
+component SpaceDot inherits Rectangle {
+    in property <int> index;
+    in property <color> tint;
+    in property <string> name;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: index == Browser.space || press.has-hover ? Theme.bg-hover : transparent;
+    Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.tint;
+        opacity: root.index == Browser.space ? 1 : 0.6;
+    }
+    press := Press { label: root.name + " Space"; clicked => { Browser.select-space(root.index); } }
+}
+
+component SidebarTab inherits Rectangle {
+    in property <Tab> tab;
+    in property <int> index;
+    in property <bool> mini;
+    private property <bool> active: index == Browser.active;
+    height: Browser.compact ? 28px : 32px;
+    border-radius: 8px;
+    background: active ? Theme.bg-surface : press.has-hover ? Theme.bg-hover : transparent;
+    drop-shadow-offset-y: active ? 1px : 0px;
+    drop-shadow-blur: active ? 2px : 0px;
+    drop-shadow-color: active ? #00000014 : transparent;
+    press := Press { label: tab.title; clicked => { Browser.select-tab(root.index); } }
+    if mini: Favicon { letter: tab.letter; tint: tab.tint; picture: tab.icon; }
+    if !mini: HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Favicon {
+                letter: tab.letter;
+                tint: tab.tint;
+                picture: tab.icon;
+                opacity: tab.loading ? 0.5 : 1;
+            }
+        }
+        Label {
+            text: tab.title;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            vertical-alignment: center;
+            font-weight: active ? 500 : 400;
+            color: active ? Theme.text-primary : Theme.text-secondary;
+        }
+        if active || press.has-hover || close.has-hover: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                Icon { icon: Icons.x; size: 14px; tint: Theme.text-primary; }
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width - self.width;
+        width: root.mini ? 0px : 30px;
+        close := Press {
+            label: "Close " + tab.title;
+            enabled: !root.mini;
+            clicked => { Browser.close-tab(root.index); }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    private property <bool> mini: Browser.sidebar == SidebarMode.mini;
+    private property <length> drag-start;
+    width: mini ? 76px : Browser.sidebar-width;
+
+    TouchArea {
+        height: 48px;
+        y: 0;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Browser.drag-window(); }
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 10px;
+        padding-left: 10px;
+        padding-right: mini ? 10px : 6px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            height: 30px;
+            Rectangle { width: 0px; }
+            if !mini: IconButton { icon: Icons.sidebar; label: "Minimize sidebar"; clicked => { Browser.cycle-sidebar(); } }
+        }
+        if mini: HorizontalLayout {
+            alignment: center;
+            IconButton { icon: Icons.sidebar; label: "Expand sidebar"; clicked => { Browser.cycle-sidebar(); } }
+        }
+        if mini: HorizontalLayout {
+            alignment: center;
+            IconButton { icon: Icons.search; label: "Search or command"; clicked => { Browser.open-command(""); } }
+        }
+        if !mini: Rectangle {
+            height: 38px;
+            border-radius: 10px;
+            background: Theme.bg-hover;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 8px;
+                VerticalLayout { alignment: center; Icon { icon: Icons.search; } }
+                Label {
+                    text: "Search or command";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
+                }
+                VerticalLayout { alignment: center; Kbd { keys: "Ctrl K"; } }
+            }
+            Press { radius: 10px; label: "Search or command"; clicked => { Browser.open-command(""); } }
+        }
+        if !mini: HorizontalLayout {
+            spacing: 6px;
+            for site[i] in Browser.pinned: Rectangle {
+                visible: i < 4;
+                preferred-width: i < 4 ? 50px : 0px;
+                max-width: i < 4 ? 10000px : 0px;
+                horizontal-stretch: i < 4 ? 1 : 0;
+                height: 44px;
+                border-radius: 10px;
+                background: pin.has-hover ? Theme.line-default : Theme.bg-hover;
+                Favicon { letter: site.letter; tint: site.tint; picture: site.picture; size: 20px; }
+                pin := Press { radius: 10px; label: site.name; enabled: i < 4; clicked => { Browser.open-url(site.url); } }
+            }
+        }
+        if !mini: Rectangle {
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Browser.spaces[Browser.space].tint; }
+                }
+                SmallLabel {
+                    text: Browser.spaces[Browser.space].name;
+                    font-weight: 500;
+                    color: Theme.text-secondary;
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout { alignment: center; Icon { icon: Icons.chevron-down; size: 14px; tint: Theme.text-muted; } }
+            }
+            Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: add.has-hover ? Theme.bg-hover : transparent;
+                    if mini: Icon { icon: Icons.plus; tint: Theme.text-muted; }
+                    if !mini: HorizontalLayout {
+                        padding-left: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Icon { icon: Icons.plus; tint: Theme.text-muted; } }
+                        Label { text: "New tab"; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    add := Press { label: "New tab"; clicked => { Browser.new-tab(); } }
+                }
+                for tab[i] in Browser.tabs: SidebarTab { tab: tab; index: i; mini: root.mini; }
+            }
+        }
+        if !mini && Browser.archived > 0: Rectangle {
+            height: 32px;
+            border-radius: 8px;
+            background: Theme.bg-hover;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                VerticalLayout { alignment: center; Icon { icon: Icons.archive; } }
+                SmallLabel {
+                    text: Browser.archived == 1 ? "1 tab archived today" : Browser.archived + " tabs archived today";
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
+                }
+                VerticalLayout { alignment: center; LinkText { text: "Open"; clicked => { Browser.open-archive(); } } }
+            }
+        }
+        if !mini: HorizontalLayout {
+            spacing: 2px;
+            for space[i] in Browser.spaces: SpaceDot { index: i; tint: space.tint; name: space.name; }
+            Rectangle { horizontal-stretch: 1; }
+            IconButton { icon: Icons.download; size: 16px; label: "Downloads"; clicked => { Browser.toggle-overlay(Overlay.downloads); } }
+            IconButton { icon: Icons.settings; size: 16px; label: "Settings"; clicked => { Browser.open-settings(""); } }
+        }
+        if mini: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout { alignment: center; SpaceDot { index: Browser.space; tint: Browser.spaces[Browser.space].tint; name: Browser.spaces[Browser.space].name; } }
+            HorizontalLayout { alignment: center; IconButton { icon: Icons.download; size: 16px; label: "Downloads"; clicked => { Browser.toggle-overlay(Overlay.downloads); } } }
+            HorizontalLayout { alignment: center; IconButton { icon: Icons.settings; size: 16px; label: "Settings"; clicked => { Browser.open-settings(""); } } }
+        }
+    }
+
+    // Drag to resize. Dragging far enough in minimizes, double-click resets.
+    handle := TouchArea {
+        x: Browser.sidebar-right ? 0px : parent.width - 6px;
+        width: 6px;
+        mouse-cursor: ew-resize;
+        accessible-role: slider;
+        accessible-label: "Sidebar width";
+        accessible-value: Browser.sidebar-width / 1px;
+        double-clicked => {
+            Browser.sidebar = SidebarMode.full;
+            Browser.sidebar-width = 256px;
+            Browser.sidebar-changed();
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-start = root.width + (Browser.sidebar-right ? self.pressed-x - self.mouse-x : self.mouse-x - self.pressed-x);
+                if (root.drag-start < 150px) {
+                    Browser.sidebar = SidebarMode.mini;
+                } else {
+                    Browser.sidebar = SidebarMode.full;
+                    Browser.sidebar-width = clamp(root.drag-start, 200px, 420px);
+                }
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) { Browser.sidebar-changed(); }
+        }
+    }
+    Rectangle {
+        x: Browser.sidebar-right ? 1px : parent.width - 4px;
+        width: 2px;
+        border-radius: 1px;
+        height: parent.height - 40px;
+        background: handle.has-hover || handle.pressed ? Theme.accent-default : transparent;
+        animate background { duration: 120ms; }
+    }
+}

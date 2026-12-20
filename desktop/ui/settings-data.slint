@@ -13,6 +13,8 @@ export struct SettingRow {
     index: int,
     swatch: color,
     icon: IconSource,
+    // Designed but not working yet. Set from the list in settings.rs.
+    planned: bool,
 }
 
 export struct SettingSection { title: string, rows: [SettingRow] }
@@ -97,7 +99,7 @@ export global Settings {
                 { kind: RowKind.toggle, key: "result-history", title: "History", index: 1 },
                 { kind: RowKind.toggle, key: "result-bookmarks", title: "Bookmarks", index: 1 },
                 { kind: RowKind.toggle, key: "result-actions", title: "Actions and settings", desc: "For example \"split view\" or \"clear cookies for this site\".", index: 1 },
-                { kind: RowKind.toggle, key: "result-calculator", title: "Calculator and unit conversions", index: 1 },
+                { kind: RowKind.toggle, key: "result-calculator", title: "Calculator", index: 1 },
                 { kind: RowKind.toggle, key: "result-suggest", title: "Suggestions from your search engine", desc: "What you type is sent to the search engine as you type.", index: 1 },
             ] },
             { title: "SHORTCUT", rows: [ { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" } ] },
@@ -109,14 +111,14 @@ export global Settings {
             { title: "WHAT SHIELD BLOCKS", rows: [
                 { kind: RowKind.toggle, key: "block-ads", title: "Trackers and ads", index: 1 },
                 { kind: RowKind.toggle, key: "block-fingerprint", title: "Fingerprinting scripts", desc: "Scripts that identify your device without cookies.", index: 1 },
-                { kind: RowKind.toggle, key: "block-banners", title: "Cookie banners", desc: "Tern rejects optional cookies for you and hides the banner.", index: 1 },
+                { kind: RowKind.toggle, key: "block-banners", title: "Cookie banners", desc: "Tern hides the banner without accepting anything.", index: 1 },
                 { kind: RowKind.toggle, key: "block-miners", title: "Cryptominers", index: 1 },
                 { kind: RowKind.toggle, key: "strip-tracking", title: "Tracking codes in links", desc: "Removes codes such as utm and fbclid when you open or copy a link.", index: 1 },
             ] },
             { title: "COOKIES AND SITE DATA", rows: [
                 { kind: RowKind.select, key: "third-party-cookies", title: "Third-party cookies", options: ["Block", "Allow"] },
                 { kind: RowKind.toggle, key: "clear-on-quit", title: "Clear cookies and site data when I quit Tern" },
-                { kind: RowKind.secondary, key: "clear-data", title: "Clear browsing data", desc: "History, cookies, cache and downloads list. Choose a time range.", value: "Clear" },
+                { kind: RowKind.secondary, key: "clear-data", title: "Clear browsing data", desc: "History, cookies, cache and downloads list, from all time.", value: "Clear" },
             ] },
             { title: "SECURITY", rows: [
                 { kind: RowKind.toggle, key: "https-only", title: "HTTPS-only mode", desc: "Warns you before opening a page that is not encrypted.", index: 1 },
@@ -246,7 +248,7 @@ export global Settings {
             { title: "ASSISTANT", rows: [
                 { kind: RowKind.toggle, key: "assistant", title: "Turn on the assistant", desc: "Ask about the page, summarize long articles and compare tabs." },
                 { kind: RowKind.select, key: "assistant-model", title: "Model", desc: "On-device is private and free. A cloud model gives longer answers.", options: ["On-device", "Cloud"] },
-                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A" },
+                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A", planned: true },
             ] },
             { title: "WHAT IT CAN SEE", rows: [
                 { kind: RowKind.toggle, key: "assistant-page", title: "The page I am on, only when I ask", index: 1 },
@@ -259,10 +261,11 @@ export global Settings {
                 { kind: RowKind.toggle, key: "assistant-suggest", title: "Suggest a summary on pages longer than 10 minutes" },
             ] },
         ] },
-        { name: "Keyboard shortcuts", slug: "keyboard-shortcuts", intro: "On a Mac, Ctrl is Cmd and Alt is Option. Click a shortcut to change it.", icon: Icons.keyboard, sections: [
+        { name: "Keyboard shortcuts", slug: "keyboard-shortcuts", intro: "Every shortcut Tern knows.", icon: Icons.keyboard, sections: [
             { title: "NAVIGATION", rows: [
                 { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" },
                 { kind: RowKind.kbd, title: "New tab", value: "Ctrl T" },
+                { kind: RowKind.kbd, title: "Minimize the sidebar", value: "Ctrl Shift M" },
                 { kind: RowKind.kbd, title: "Close tab", value: "Ctrl W" },
                 { kind: RowKind.kbd, title: "Reopen closed tab", value: "Ctrl Shift T" },
                 { kind: RowKind.kbd, title: "Switch Space", value: "Ctrl 1-9" },
@@ -271,14 +274,14 @@ export global Settings {
             { title: "LAYOUT", rows: [
                 { kind: RowKind.kbd, title: "Show or hide the sidebar", value: "Ctrl Shift S" },
                 { kind: RowKind.kbd, title: "Split view", value: "Ctrl Shift \\" },
-                { kind: RowKind.kbd, title: "Reader view", value: "Ctrl Alt R" },
-                { kind: RowKind.kbd, title: "Pin or unpin tab", value: "Ctrl Alt P" },
+                { kind: RowKind.kbd, title: "Reader view", value: "Ctrl Alt R", planned: true },
+                { kind: RowKind.kbd, title: "Pin or unpin tab", value: "Ctrl Alt P", planned: true },
             ] },
             { title: "OTHER", rows: [
                 { kind: RowKind.kbd, title: "Copy page address", value: "Ctrl Alt C" },
-                { kind: RowKind.kbd, title: "New private window", value: "Ctrl Shift N" },
+                { kind: RowKind.kbd, title: "New private window", value: "Ctrl Shift N", planned: true },
                 { kind: RowKind.kbd, title: "Downloads", value: "Ctrl J" },
-                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A" },
+                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A", planned: true },
             ] },
         ] },
         { name: "Advanced", slug: "advanced", intro: "Network, developer tools and resets.", icon: Icons.terminal, sections: [

@@ -59,15 +59,21 @@ component Row inherits Rectangle {
             spacing: 3px;
             Label { text: entry.title; font-weight: 500; wrap: word-wrap; }
             if entry.desc != "": HorizontalLayout {
-                alignment: start;
-                SmallLabel { text: entry.desc; wrap: word-wrap; width: min(440px, self.preferred-width); }
+                SmallLabel { text: entry.desc; wrap: word-wrap; horizontal-stretch: 100; max-width: 440px; }
+                Rectangle { horizontal-stretch: 1; }
             }
+        }
+        if entry.planned: SmallLabel {
+            text: "Not available yet";
+            vertical-alignment: center;
         }
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
+            opacity: entry.planned ? 0.4 : 1;
             if entry.kind == RowKind.toggle: Toggle {
-                on: entry.index == 1;
+                on: entry.index == 1 && !entry.planned;
+                enabled: !entry.planned;
                 label: entry.title;
                 toggled => { root.changed(1 - entry.index); }
             }
@@ -75,6 +81,7 @@ component Row inherits Rectangle {
                 options: entry.options;
                 index: entry.index;
                 label: entry.title;
+                enabled: !entry.planned;
                 selected(i) => { root.changed(i); }
             }
             if entry.kind == RowKind.segmented: Segmented {
@@ -91,6 +98,7 @@ component Row inherits Rectangle {
                 kind: entry.kind == RowKind.primary ? ButtonKind.primary
                     : entry.kind == RowKind.ghost ? ButtonKind.ghost
                     : entry.kind == RowKind.danger ? ButtonKind.danger : ButtonKind.secondary;
+                enabled: !entry.planned;
                 clicked => { root.action(); }
             }
             if entry.kind == RowKind.info && entry.value != "": Label {
@@ -101,6 +109,8 @@ component Row inherits Rectangle {
             if entry.kind == RowKind.kbd: Kbd { keys: entry.value; }
         }
     }
+    // Covers the control, so a planned option cannot be changed.
+    if entry.planned: TouchArea { }
     if entry.kind == RowKind.radio: Press {
         radius: 14px;
         label: entry.title;

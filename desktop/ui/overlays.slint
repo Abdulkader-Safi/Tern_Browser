@@ -1,0 +1,512 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons, IconSource } from "icons.slint";
+import { Browser, Overlay, Hit, Download } from "browser.slint";
+import { Settings } from "settings-data.slint";
+import { Label, SmallLabel, Eyebrow, Icon, IconButton, Press, Kbd, Favicon, LinkText, Toggle, Divider, Panel, MenuItem, Button, ButtonKind } from "components.slint";
+
+component Hint inherits HorizontalLayout {
+    in property <string> keys;
+    in property <string> text;
+    spacing: 6px;
+    Kbd { keys: root.keys; }
+    SmallLabel { text: root.text; vertical-alignment: center; }
+}
+
+component HitRow inherits VerticalLayout {
+    in property <Hit> hit;
+    in property <int> index;
+    private property <bool> active: index == Browser.selected;
+    if hit.section != "": HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 4px;
+        padding-left: 12px;
+        Eyebrow { text: hit.section; }
+    }
+    Rectangle {
+        border-radius: 10px;
+        background: active ? Theme.focus-soft : press.has-hover ? Theme.bg-sunken : transparent;
+        HorizontalLayout {
+            padding-top: 9px;
+            padding-bottom: 9px;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                if hit.letter == "": Icon { icon: hit.icon; size: 18px; }
+                if hit.letter != "": Favicon { letter: hit.letter; tint: hit.tint; picture: hit.picture; size: 20px; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    alignment: start;
+                    Label { text: hit.before; font-weight: 500; }
+                    Label { text: hit.found; font-weight: 500; color: Theme.accent-default; }
+                    Label { text: hit.after; font-weight: 500; overflow: elide; min-width: 0px; max-width: 480px; }
+                }
+                if hit.detail != "": SmallLabel { text: hit.detail; overflow: elide; min-width: 0px; }
+            }
+            if hit.note != "": SmallLabel {
+                text: hit.note;
+                font-weight: 500;
+                vertical-alignment: center;
+                color: active ? Theme.focus-default : Theme.text-secondary;
+            }
+            if hit.keys != "" || active: VerticalLayout {
+                alignment: center;
+                Kbd { keys: hit.keys != "" ? hit.keys : "Enter"; }
+            }
+        }
+        press := Press { radius: 10px; label: hit.before + hit.found + hit.after; clicked => { Browser.accept(root.index, false); } }
+    }
+}
+
+export component CommandBar inherits Rectangle {
+    private property <[string]> filters: ["All", "Tabs", "History", "Bookmarks", "Actions", "Settings"];
+    private property <length> room: root.height - 170px;
+    background: #12121752;
+    TouchArea { clicked => { Browser.overlay = Overlay.none; } }
+    Panel {
+        x: (parent.width - self.width) / 2;
+        y: min(110px, parent.height * 0.12);
+        width: min(700px, parent.width - 40px);
+        height: column.preferred-height;
+        border-radius: 16px;
+        clip: true;
+        column := VerticalLayout {
+            alignment: start;
+            HorizontalLayout {
+                height: 62px;
+                padding-left: 21px;
+                padding-right: 17px;
+                spacing: 12px;
+                VerticalLayout { alignment: center; Icon { icon: Icons.search; size: 20px; } }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    if input.text == "": Label { x: 0; text: "Search or enter an address"; font-size: 20px; color: Theme.text-muted; }
+                    input := TextInput {
+                        font-family: "Geist";
+                        font-size: 20px;
+                        color: Theme.text-primary;
+                        text-cursor-width: 2px;
+                        selection-background-color: Theme.focus-soft;
+                        selection-foreground-color: Theme.text-primary;
+                        single-line: true;
+                        vertical-alignment: center;
+                        accessible-label: "Command bar";
+                        init => {
+                            self.text = Browser.query;
+                            self.focus();
+                            self.select-all();
+                        }
+                        edited => { Browser.query = self.text; Browser.query-changed(); }
+                        key-pressed(event) => {
+                            if (event.text == Key.DownArrow) {
+                                Browser.selected = min(Browser.selected + 1, Browser.hits.length - 1);
+                                return accept;
+                            }
+                            if (event.text == Key.UpArrow) {
+                                Browser.selected = max(Browser.selected - 1, 0);
+                                return accept;
+                            }
+                            if (event.text == Key.Return) {
+                                Browser.accept(Browser.selected, event.modifiers.control);
+                                return accept;
+                            }
+                            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                                Browser.filter = mod(Browser.filter + (event.text == Key.Tab ? 1 : 5), 6);
+                                Browser.query-changed();
+                                return accept;
+                            }
+                            if (event.text == Key.Escape) {
+                                Browser.overlay = Overlay.none;
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                }
+                VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-left: 17px;
+                padding-bottom: 12px;
+                spacing: 6px;
+                for name[i] in root.filters: Rectangle {
+                    private property <bool> on: i == Browser.filter;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: on ? Theme.text-primary : Theme.bg-sunken;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        SmallLabel {
+                            text: name;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            color: on ? Theme.bg-surface : Theme.text-secondary;
+                        }
+                    }
+                    Press { radius: 12px; label: name; clicked => { Browser.filter = i; Browser.query-changed(); input.focus(); } }
+                }
+            }
+            Divider { }
+            ScrollView {
+                height: min(results.preferred-height, root.room - 110px);
+                content-width: self.width;
+                results := VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    if Browser.hits.length == 0: HorizontalLayout {
+                        padding: 12px;
+                        Label { text: "Nothing found"; color: Theme.text-muted; }
+                    }
+                    for hit[i] in Browser.hits: HitRow { hit: hit; index: i; }
+                }
+            }
+            Rectangle {
+                height: 46px;
+                background: Theme.bg-sunken;
+                HorizontalLayout {
+                    alignment: start;
+                    padding: 12px;
+                    padding-left: 20px;
+                    spacing: 16px;
+                    Hint { keys: "Up Down"; text: "Move"; }
+                    Hint { keys: "Enter"; text: "Open"; }
+                    Hint { keys: "Ctrl Enter"; text: "Open in new tab"; }
+                    Hint { keys: "Tab"; text: "Next filter"; }
+                }
+            }
+        }
+    }
+}
+
+component Stat inherits VerticalLayout {
+    in property <int> count;
+    in property <string> name;
+    alignment: start;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.bg-sunken;
+        VerticalLayout {
+            padding: 10px;
+            padding-right: 8px;
+            spacing: 2px;
+            Label { text: root.count; font-size: 20px; lh: 28px; font-weight: 600; }
+            Eyebrow { text: root.name; wrap: word-wrap; }
+        }
+    }
+}
+
+component SwitchRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> key;
+    in property <bool> on;
+    spacing: 8px;
+    Label { text: root.text; horizontal-stretch: 1; }
+    Toggle { on: root.on; label: root.text; toggled => { Browser.set-shield-option(root.key); } }
+}
+
+component PermissionRow inherits Rectangle {
+    in property <IconSource> icon;
+    in property <string> text;
+    in property <string> value;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout { alignment: center; Icon { icon: root.icon; } }
+        Label { text: root.text; horizontal-stretch: 1; }
+        SmallLabel { text: root.value; font-weight: 500; color: Theme.text-secondary; vertical-alignment: center; }
+        VerticalLayout { alignment: center; Icon { icon: Icons.chevron-down; size: 14px; tint: Theme.text-muted; } }
+    }
+    Press { radius: 4px; label: root.text; clicked => { Browser.open-settings("site-permissions"); } }
+}
+
+export component ShieldPanel inherits Panel {
+    in property <bool> block-ads;
+    in property <bool> block-fingerprint;
+    in property <bool> block-banners;
+    in property <bool> upgrade-https;
+    in property <[string]> permissions;
+    private property <bool> on: !Browser.current.shield-paused;
+    width: 372px;
+    height: column.preferred-height;
+    clip: true;
+    column := VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding: 16px;
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-bottom: 14px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: on ? Theme.status-success-soft : Theme.bg-sunken;
+                    Icon { icon: Icons.shield; size: 20px; tint: on ? Theme.status-success : Theme.text-muted; }
+                }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Label { text: on ? "Shield is on" : "Shield is paused"; font-size: 15px; lh: 22px; font-weight: 600; }
+                SmallLabel { text: Browser.current.host; overflow: elide; min-width: 0px; }
+            }
+            VerticalLayout { alignment: center; Toggle { on: root.on; label: "Shield on this site"; toggled => { Browser.toggle-shield(); } } }
+        }
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-bottom: 16px;
+            spacing: 8px;
+            Stat { count: Browser.counts.trackers; name: "Trackers"; }
+            Stat { count: Browser.counts.ads; name: "Ads"; }
+            Stat { count: Browser.counts.fingerprint; name: "Fingerprint scripts"; }
+            Stat { count: Browser.counts.banners; name: "Cookie banner"; }
+        }
+        Divider { }
+        VerticalLayout {
+            padding: 14px;
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 12px;
+            SwitchRow { text: "Block trackers and ads"; key: "block-ads"; on: root.block-ads; }
+            SwitchRow { text: "Block fingerprinting"; key: "block-fingerprint"; on: root.block-fingerprint; }
+            SwitchRow { text: "Hide cookie banners"; key: "block-banners"; on: root.block-banners; }
+            SwitchRow { text: "Upgrade to HTTPS"; key: "https-only"; on: root.upgrade-https; }
+        }
+        Divider { }
+        VerticalLayout {
+            padding: 14px;
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 10px;
+            Eyebrow { text: "PERMISSIONS FOR ALL SITES"; }
+            PermissionRow { icon: Icons.map-pin; text: "Location"; value: root.permissions[0]; }
+            PermissionRow { icon: Icons.bell; text: "Notifications"; value: root.permissions[1]; }
+            PermissionRow { icon: Icons.camera; text: "Camera"; value: root.permissions[2]; }
+        }
+        Rectangle {
+            background: Theme.bg-sunken;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 18px;
+                padding-right: 18px;
+                HorizontalLayout {
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    LinkText {
+                        text: on ? "Site not working? Pause Shield for this site" : "Turn Shield back on for this site";
+                        clicked => { Browser.toggle-shield(); }
+                    }
+                }
+                Rectangle {
+                    width: 14px;
+                    Icon { icon: Icons.settings; size: 14px; tint: Theme.text-muted; }
+                    Press { label: "Shield settings"; clicked => { Browser.open-settings("privacy-shield"); } }
+                }
+            }
+        }
+    }
+}
+
+component DownloadRow inherits Rectangle {
+    in property <Download> item;
+    border-radius: 10px;
+    background: item.active ? Theme.bg-sunken : transparent;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: Theme.bg-hover;
+                Icon { icon: Icons.folder; size: 18px; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Label { text: item.name; font-weight: 500; overflow: elide; min-width: 0px; }
+            if item.active: bar := Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.bg-hover;
+                Rectangle { x: 0; width: bar.width * clamp(item.progress, 0, 1); border-radius: 2px; background: Theme.focus-default; }
+            }
+            SmallLabel { text: item.status; }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: !item.active ? Icons.folder : item.paused ? Icons.play : Icons.pause;
+                size: 16px;
+                label: !item.active ? "Show in folder" : item.paused ? "Resume" : "Pause";
+                clicked => { Browser.download-action(item.id); }
+            }
+        }
+    }
+}
+
+export component DownloadsPanel inherits Panel {
+    width: 380px;
+    height: column.preferred-height;
+    clip: true;
+    column := VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 10px;
+            padding-left: 18px;
+            padding-right: 18px;
+            Label { text: "Downloads"; font-size: 15px; lh: 22px; font-weight: 600; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; LinkText { text: "Settings"; clicked => { Browser.open-settings("downloads"); } } }
+        }
+        ScrollView {
+            height: min(list.preferred-height, 400px);
+            content-width: self.width;
+            list := VerticalLayout {
+                padding: 8px;
+                padding-top: 0px;
+                spacing: 4px;
+                alignment: start;
+                if Browser.downloads.length == 0: HorizontalLayout {
+                    padding: 10px;
+                    Label { text: "Files you download show up here."; color: Theme.text-muted; }
+                }
+                for item in Browser.downloads: DownloadRow { item: item; }
+            }
+        }
+        if Browser.download-summary != "": Rectangle {
+            background: Theme.bg-sunken;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 18px;
+                padding-right: 18px;
+                SmallLabel { text: Browser.download-summary; color: Theme.text-secondary; }
+            }
+        }
+    }
+}
+
+export component MenuPanel inherits Panel {
+    width: 240px;
+    height: column.preferred-height;
+    border-radius: 12px;
+    column := VerticalLayout {
+        padding: 6px;
+        MenuItem { text: "New tab"; clicked => { Browser.overlay = Overlay.none; Browser.new-tab(); } }
+        MenuItem { text: "Find in page"; clicked => { Browser.overlay = Overlay.none; Browser.find-open = true; } }
+        MenuItem { text: "Zoom in"; clicked => { Browser.command("zoom-in"); } }
+        MenuItem { text: "Zoom out"; clicked => { Browser.command("zoom-out"); } }
+        MenuItem { text: "Actual size"; clicked => { Browser.command("zoom-reset"); } }
+        MenuItem { text: "Downloads"; clicked => { Browser.overlay = Overlay.downloads; } }
+        if Browser.dev-tools: MenuItem { text: "Developer tools"; clicked => { Browser.overlay = Overlay.none; Browser.command("dev-tools"); } }
+        MenuItem { text: "Settings"; clicked => { Browser.open-settings(""); } }
+    }
+}
+
+export component SpacesPanel inherits Panel {
+    width: 220px;
+    height: column.preferred-height;
+    border-radius: 12px;
+    column := VerticalLayout {
+        padding: 6px;
+        for space[i] in Browser.spaces: MenuItem {
+            text: space.name;
+            checked: i == Browser.space;
+            clicked => { Browser.overlay = Overlay.none; Browser.select-space(i); }
+        }
+    }
+}
+
+export component FindBar inherits Panel {
+    width: 320px;
+    height: 46px;
+    border-radius: 12px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 4px;
+        Rectangle {
+            horizontal-stretch: 1;
+            if input.text == "": Label { x: 0; text: "Find in page"; color: Theme.text-muted; }
+            input := TextInput {
+                font-family: "Geist";
+                font-size: 14px;
+                color: Theme.text-primary;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-label: "Find in page";
+                init => { self.focus(); }
+                edited => { Browser.find(self.text, true); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return) { Browser.find(self.text, !event.modifiers.shift); return accept; }
+                    if (event.text == Key.Escape) { Browser.close-find(); return accept; }
+                    reject
+                }
+            }
+        }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-left; size: 16px; label: "Previous match"; clicked => { Browser.find(input.text, false); } } }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-right; size: 16px; label: "Next match"; clicked => { Browser.find(input.text, true); } } }
+        VerticalLayout { alignment: center; IconButton { icon: Icons.x; size: 16px; label: "Close"; clicked => { Browser.close-find(); } } }
+    }
+}
+
+// The page's right-click menu.
+export component PageMenuPanel inherits Panel {
+    width: 240px;
+    height: column.preferred-height;
+    border-radius: 12px;
+    column := VerticalLayout {
+        padding: 6px;
+        for item[i] in Browser.page-menu.items: MenuItem { text: item; clicked => { Browser.choose-page-menu(i); } }
+    }
+}
+
+// A site asks to use the camera, location and so on.
+export component QuestionPanel inherits Panel {
+    width: 372px;
+    height: column.preferred-height;
+    column := VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 2px;
+            Label { text: Browser.question.site; font-size: 15px; lh: 22px; font-weight: 600; overflow: elide; min-width: 0px; }
+            Label { text: "wants to use your " + Browser.question.wants; color: Theme.text-secondary; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Button { text: "Block"; clicked => { Browser.answer(false); } }
+            Button { text: "Allow"; kind: ButtonKind.primary; clicked => { Browser.answer(true); } }
+        }
+    }
+}
+
+export component Notice inherits Panel {
+    height: 44px;
+    border-radius: 12px;
+    width: row.preferred-width;
+    row := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        Label { text: Browser.notice; vertical-alignment: center; }
+    }
+}

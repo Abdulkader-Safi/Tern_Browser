@@ -1,0 +1,175 @@
+import { IconSource } from "icons.slint";
+
+export enum PageKind { start, settings, web }
+export enum Overlay { none, command, shield, downloads, menu, spaces }
+export enum SidebarMode { full, mini, hidden }
+
+export struct Tab {
+    id: int,
+    kind: PageKind,
+    title: string,
+    url: string,
+    host: string,
+    path: string,
+    letter: string,
+    tint: color,
+    icon: image,
+    loading: bool,
+    can-back: bool,
+    can-forward: bool,
+    bookmarked: bool,
+    shield-paused: bool,
+    blocked: int,
+    error: string,
+    // The page failed because the site has no encrypted version.
+    insecure: bool,
+}
+
+export struct PageMenu { open: bool, x: length, y: length, items: [string] }
+export struct Question { open: bool, site: string, wants: string }
+
+export struct Space { name: string, tint: color }
+export struct Site { name: string, url: string, letter: string, tint: color, picture: image }
+export struct Reading { title: string, host: string, url: string, progress: float }
+
+// One command bar result. `section` is set on the first result of each group.
+export struct Hit {
+    section: string,
+    icon: IconSource,
+    letter: string,
+    tint: color,
+    picture: image,
+    before: string,
+    found: string,
+    after: string,
+    detail: string,
+    note: string,
+    keys: string,
+}
+
+export struct Download {
+    id: int,
+    name: string,
+    status: string,
+    progress: float,
+    active: bool,
+    paused: bool,
+}
+
+export struct ShieldCounts { trackers: int, ads: int, fingerprint: int, banners: int }
+
+// A web page drawn by Chromium. `popup` is an open <select> list.
+export struct Frame {
+    page: image,
+    popup: image,
+    popup-x: length,
+    popup-y: length,
+    popup-width: length,
+    popup-height: length,
+}
+
+export global Browser {
+    in-out property <[Tab]> tabs;
+    in-out property <int> active;
+    // The tab that the toolbar and shortcuts act on.
+    out property <Tab> current: tabs[split >= 0 && focused-pane == 1 ? split : active];
+    // Index of the tab in the right-hand pane, or -1.
+    in-out property <int> split: -1;
+    in-out property <int> focused-pane;
+    in-out property <Frame> left;
+    in-out property <Frame> right;
+    // See `cursors` in pages.slint.
+    in-out property <int> cursor;
+
+    in-out property <[Space]> spaces;
+    in-out property <int> space;
+    in-out property <[Site]> pinned;
+    in-out property <int> archived;
+
+    in-out property <Overlay> overlay;
+    in-out property <PageMenu> page-menu;
+    in-out property <Question> question;
+    // A page asked to fill the screen, so hide everything else.
+    in-out property <bool> fullscreen;
+    in-out property <bool> dev-tools;
+    in-out property <bool> welcome;
+    in-out property <bool> find-open;
+    in-out property <string> notice;
+
+    in-out property <SidebarMode> sidebar;
+    in-out property <length> sidebar-width: 256px;
+    in-out property <bool> sidebar-right;
+    in-out property <bool> horizontal-tabs;
+    in-out property <bool> compact;
+    in-out property <bool> full-address;
+    // macOS draws its window buttons on top of our content.
+    in-out property <bool> window-buttons;
+
+    in-out property <string> query;
+    in-out property <int> filter;
+    in-out property <[Hit]> hits;
+    in-out property <int> selected;
+
+    in-out property <ShieldCounts> counts;
+    in-out property <[Download]> downloads;
+    in-out property <string> download-summary;
+
+    in-out property <string> date;
+    in-out property <string> greeting;
+    in-out property <[Reading]> reading;
+    in-out property <int> blocked-week;
+    in-out property <string> saved-week;
+    in-out property <bool> show-pinned: true;
+    in-out property <bool> show-reading: true;
+    in-out property <bool> show-devices: true;
+    in-out property <bool> show-report: true;
+
+    callback new-tab();
+    callback select-tab(index: int);
+    callback close-tab(index: int);
+    callback select-space(index: int);
+    callback open-url(url: string);
+    callback open-settings(slug: string);
+    callback back();
+    callback forward();
+    callback reload();
+    callback toggle-bookmark();
+    callback toggle-split();
+    callback toggle-shield();
+    callback set-shield-option(key: string);
+    callback open-archive();
+    callback sidebar-changed();
+    callback choose-page-menu(index: int);
+    callback answer(allow: bool);
+
+    callback command(name: string);
+    callback drag-window();
+
+    callback open-command(text: string);
+    callback query-changed();
+    callback accept(index: int, new-tab: bool);
+
+    callback download-action(id: int);
+    callback find(text: string, forward: bool);
+    callback close-find();
+    callback finish-welcome(engine: int, shield: int, import: int);
+
+    callback resized(pane: int, width: length, height: length);
+    callback pointer(pane: int, event: PointerEvent, x: length, y: length);
+    callback pointer-left(pane: int);
+    callback scroll(pane: int, event: PointerScrollEvent, x: length, y: length);
+    callback key(event: KeyEvent, pressed: bool) -> bool;
+    callback focus-page(focused: bool);
+
+    public function toggle-overlay(target: Overlay) {
+        overlay = overlay == target ? Overlay.none : target;
+    }
+    public function cycle-sidebar() {
+        sidebar = sidebar == SidebarMode.full ? SidebarMode.mini : SidebarMode.full;
+        sidebar-changed();
+    }
+    public function hide-sidebar() {
+        sidebar = sidebar == SidebarMode.hidden ? SidebarMode.full : SidebarMode.hidden;
+        sidebar-changed();
+    }
+}

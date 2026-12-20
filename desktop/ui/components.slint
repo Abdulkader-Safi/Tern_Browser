@@ -89,6 +89,7 @@ export component IconButton inherits Rectangle {
 
 export component Toggle inherits Rectangle {
     in property <bool> on;
+    in property <bool> enabled: true;
     in property <string> label;
     callback toggled;
     width: 36px;
@@ -108,6 +109,7 @@ export component Toggle inherits Rectangle {
     Press {
         radius: 10px;
         label: root.label;
+        enabled: root.enabled;
         accessible-role: switch;
         accessible-checked: root.on;
         clicked => { root.toggled(); }
@@ -131,7 +133,6 @@ export component Button inherits Rectangle {
     background: kind == ButtonKind.primary ? (press.has-hover ? Theme.text-primary.transparentize(0.12) : Theme.text-primary)
         : press.has-hover ? Theme.bg-hover
         : kind == ButtonKind.secondary ? Theme.bg-surface : transparent;
-    opacity: enabled ? 1 : 0.5;
     row := HorizontalLayout {
         padding-left: root.outlined ? 15px : 14px;
         padding-right: self.padding-left;
@@ -140,6 +141,7 @@ export component Button inherits Rectangle {
             font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: center;
+            opacity: root.enabled ? 1 : 0.5;
             color: root.kind == ButtonKind.primary ? Theme.bg-surface
                 : root.kind == ButtonKind.danger ? Theme.status-danger : Theme.text-primary;
         }
@@ -174,6 +176,12 @@ export component LinkText inherits Rectangle {
     }
 }
 
+// Turns "Ctrl K" into "Cmd K" on a Mac. Set from Rust.
+export global KeyNames {
+    pure callback local(keys: string) -> string;
+    local(keys) => { keys }
+}
+
 export component Kbd inherits Rectangle {
     in property <string> keys;
     height: 22px;
@@ -186,7 +194,7 @@ export component Kbd inherits Rectangle {
         padding-left: 7px;
         padding-right: 7px;
         Text {
-            text: root.keys;
+            text: KeyNames.local(root.keys);
             font-family: "JetBrains Mono";
             font-size: 12px;
             color: Theme.text-secondary;
@@ -230,16 +238,6 @@ export component Radio inherits Rectangle {
     border-color: on ? Theme.text-primary : Theme.line-strong;
 }
 
-export component Checkbox inherits Rectangle {
-    in property <bool> on;
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    background: on ? Theme.text-primary : transparent;
-    border-width: on ? 0px : 1.5px;
-    border-color: Theme.line-strong;
-    if on: Icon { icon: Icons.check; size: 14px; tint: Theme.bg-surface; }
-}
 
 export component Divider inherits Rectangle {
     height: 1px;
@@ -285,6 +283,7 @@ export component Select inherits Rectangle {
     in property <[string]> options;
     in property <int> index;
     in property <string> label;
+    in property <bool> enabled: true;
     callback selected(int);
     width: 240px;
     height: 36px;
@@ -302,7 +301,7 @@ export component Select inherits Rectangle {
             Icon { icon: Icons.chevron-down; tint: Theme.text-primary; }
         }
     }
-    press := Press { label: root.label; accessible-role: combobox; clicked => { menu.show(); } }
+    press := Press { label: root.label; enabled: root.enabled; accessible-role: combobox; clicked => { menu.show(); } }
     menu := PopupWindow {
         x: 0;
         y: root.height + 4px;

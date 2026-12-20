@@ -1,0 +1,168 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Browser } from "browser.slint";
+import { Label, SmallLabel, Icon, Press, Kbd, Favicon, LinkText } from "components.slint";
+
+component Card inherits Rectangle {
+    in property <string> title;
+    background: Theme.bg-surface;
+    border-radius: 14px;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-height: 220px;
+    VerticalLayout {
+        padding: 18px;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 12px;
+        alignment: start;
+        Label { text: root.title; font-size: 15px; lh: 22px; font-weight: 600; }
+        @children
+    }
+}
+
+export component StartPage inherits Rectangle {
+    background: Theme.bg-canvas;
+    ScrollView {
+        content-width: self.width;
+        VerticalLayout {
+            padding-top: 72px;
+            padding-bottom: 40px;
+            alignment: start;
+            HorizontalLayout {
+                alignment: center;
+                padding-left: 24px;
+                padding-right: 24px;
+                VerticalLayout {
+                    width: min(760px, root.width - 48px);
+                    spacing: 28px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        SmallLabel { text: Browser.date; font-weight: 500; }
+                        Label { text: Browser.greeting; font-size: 28px; lh: 36px; letter-spacing: -0.5px; font-weight: 600; }
+                    }
+                    Rectangle {
+                        height: 56px;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: Theme.line-default;
+                        background: Theme.bg-surface;
+                        drop-shadow-offset-y: 8px;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #00000014;
+                        HorizontalLayout {
+                            padding-left: 21px;
+                            padding-right: 15px;
+                            spacing: 12px;
+                            VerticalLayout { alignment: center; Icon { icon: Icons.search; size: 20px; tint: Theme.text-muted; } }
+                            Label {
+                                text: "Search the web, your tabs and history";
+                                font-size: 16px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout { alignment: center; Kbd { keys: "Ctrl K"; } }
+                        }
+                        Press { radius: 14px; label: "Search"; mouse-cursor: text; clicked => { Browser.open-command(""); } }
+                    }
+                    if Browser.show-pinned: HorizontalLayout {
+                        spacing: 12px;
+                        for site in Browser.pinned: Rectangle {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            height: 82px;
+                            border-radius: 12px;
+                            background: press.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            VerticalLayout {
+                                padding-top: 14px;
+                                padding-bottom: 12px;
+                                spacing: 8px;
+                                HorizontalLayout { alignment: center; Favicon { letter: site.letter; tint: site.tint; picture: site.picture; size: 32px; } }
+                                SmallLabel { text: site.name; font-weight: 500; color: Theme.text-secondary; horizontal-alignment: center; }
+                            }
+                            press := Press { radius: 12px; label: site.name; clicked => { Browser.open-url(site.url); } }
+                        }
+                    }
+                    if Browser.show-reading || Browser.show-devices: HorizontalLayout {
+                        spacing: 16px;
+                        if Browser.show-reading: Card {
+                            title: "Continue reading";
+                            if Browser.reading.length == 0: SmallLabel { text: "Pages you have not finished show up here."; wrap: word-wrap; }
+                            for item in Browser.reading: Rectangle {
+                                height: 42px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Label { text: item.title; font-weight: 500; overflow: elide; min-width: 0px; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        SmallLabel { text: item.host; }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            bar := Rectangle {
+                                                height: 4px;
+                                                border-radius: 2px;
+                                                background: Theme.bg-sunken;
+                                                Rectangle {
+                                                    x: 0;
+                                                    width: bar.width * item.progress;
+                                                    border-radius: 2px;
+                                                    background: Theme.accent-default;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Press { label: item.title; clicked => { Browser.open-url(item.url); } }
+                            }
+                        }
+                        if Browser.show-devices: Card {
+                            title: "From your other devices";
+                            SmallLabel { text: "Tabs from your phone show up here once sync is available."; wrap: word-wrap; }
+                        }
+                    }
+                    if Browser.show-report: Rectangle {
+                        border-radius: 14px;
+                        background: Theme.status-success-soft;
+                        HorizontalLayout {
+                            padding: 16px;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            spacing: 16px;
+                            VerticalLayout { alignment: center; Icon { icon: Icons.shield; size: 22px; tint: Theme.status-success; } }
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                Label {
+                                    text: Browser.blocked-week == 0 ? "Shield is on" : "Shield blocked " + Browser.blocked-week + " trackers and ads this week";
+                                    font-weight: 500;
+                                }
+                                SmallLabel {
+                                    text: Browser.blocked-week == 0 ? "What it blocks this week is counted here." : Browser.saved-week;
+                                    color: Theme.text-secondary;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LinkText { text: "Shield settings"; tint: Theme.status-success; clicked => { Browser.open-settings("privacy-shield"); } }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout { alignment: center; Icon { icon: Icons.settings; size: 14px; tint: Theme.text-muted; } }
+                                SmallLabel { text: "Customize this page"; font-weight: 500; }
+                            }
+                            Press { radius: 4px; label: "Customize this page"; clicked => { Browser.open-settings("general"); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
