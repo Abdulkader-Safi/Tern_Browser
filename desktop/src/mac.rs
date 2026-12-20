@@ -82,3 +82,15 @@ pub fn cover(view: *mut std::ffi::c_void, over: *mut std::ffi::c_void) {
         }
     }
 }
+
+/// Takes the window of this view off the screen, if it is on it.
+pub fn order_out(view: *mut std::ffi::c_void) {
+    // SAFETY: Chromium gives the view of a window that is still open, or null.
+    unsafe {
+        let Some(view) = view.cast::<AnyObject>().as_ref() else { return };
+        let window: Option<Retained<NSWindow>> = msg_send![view, window];
+        if let Some(window) = window.filter(|w| w.isVisible()) {
+            window.orderOut(None);
+        }
+    }
+}

@@ -208,6 +208,7 @@ fn pump() {
     // Chromium normally replaces this with a sooner time while it works.
     schedule(33);
     do_message_loop_work();
+    extensions::hide_parked();
     PUMPING.set(false);
     // A dialog of the system runs its own loop in there, and can use up the timer that was set.
     if !PUMP.with(Timer::running) {

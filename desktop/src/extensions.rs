@@ -53,9 +53,13 @@ pub fn watch(folder: usize, context: &mut RequestContext) {
     HELPERS.with_borrow_mut(|all| all.iter_mut().filter(|h| h.folder == folder).for_each(|h| h.window = window.clone()));
 }
 
-/// Closes the hidden window of this folder, or all of them.
+/// Closes the hidden windows of this folder, or all of them.
 pub fn unwatch(folder: Option<usize>) {
     let gone: Vec<_> = HELPERS.with_borrow_mut(|all| all.extract_if(.., |h| folder.is_none_or(|f| f == h.folder)).collect());
+    let parked: Vec<_> = PARKED.with_borrow(|all| all.iter().filter(|(f, _)| folder.is_none_or(|folder| folder == *f)).map(|(_, b)| b.clone()).collect());
+    for host in parked.iter().filter_map(|b| b.host()) {
+        host.close_browser(1);
+    }
     for helper in gone {
         if let Some(host) = helper.browser.and_then(|b| b.host()) {
             host.close_browser(1);
@@ -301,7 +305,17 @@ wrap_display_handler! {
 
 // ---- Tabs that extensions open ----
 
-// Chromium opens these in a window of its own. The address goes to Tern, and the window closes.
+// Chromium opens these in a window of its own, and the address goes to Tern. The first window of
+// a Space stays, out of sight. Chromium puts later tabs in it, and after an install it points at
+// a button in it. It crashes if the window is gone by then.
+thread_local!(static PARKED: RefCell<Vec<(usize, Browser)>> = const { RefCell::new(Vec::new()) });
+
+/// Chromium brings its window to the front for every new tab, so this runs all the time.
+pub fn hide_parked() {
+    #[cfg(target_os = "macos")]
+    PARKED.with_borrow(|all| all.iter().filter_map(|(_, b)| b.host()).for_each(|host| crate::mac::order_out(host.window_handle())));
+}
+
 wrap_client! {
     pub struct Strays;
 
@@ -320,7 +334,9 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            send(Event::Closed(0, browser.map_or(0, |b| b.identifier())));
+            let id = browser.map_or(0, |b| b.identifier());
+            PARKED.with_borrow_mut(|all| all.retain(|(_, parked)| parked.identifier() != id));
+            send(Event::Closed(0, id));
         }
     }
 }
@@ -330,14 +346,25 @@ wrap_request_handler! {
 
     impl RequestHandler {
         fn on_before_browse(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: c_int, _is_redirect: c_int) -> c_int {
-            let Some(host) = browser.and_then(|b| b.host()) else { return 1 };
-            // It is about to appear, and takes a moment to close.
+            let Some(browser) = browser else { return 1 };
+            let Some(host) = browser.host() else { return 1 };
+            // It is about to appear.
             #[cfg(target_os = "macos")]
             crate::mac::make_invisible(host.window_handle());
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
             let path = host.request_context().map(|c| CefString::from(&c.cache_path()).to_string()).unwrap_or_default();
             if let Some(folder) = path.rsplit_once("space-").and_then(|(_, n)| n.parse().ok()) {
                 send(Event::ExtensionTab(folder, url));
+                let id = browser.identifier();
+                let keep = PARKED.with_borrow_mut(|all| {
+                    if !all.iter().any(|(f, _)| *f == folder) {
+                        all.push((folder, browser.clone()));
+                    }
+                    all.iter().any(|(_, parked)| parked.identifier() == id)
+                });
+                if keep {
+                    return 1;
+                }
             }
             host.close_browser(1);
             1
