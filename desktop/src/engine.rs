@@ -46,8 +46,8 @@ pub enum Event {
     /// Tern changed the address from http to this one.
     Upgraded(TabId, String),
     Cursor(i32),
-    /// The page had no use for Command B (Ctrl B).
-    UnusedKey(TabId),
+    /// The page had no use for a shortcut. With the numbers `input::code` gave for it.
+    UnusedKey(TabId, i32, u32),
     Open { from: TabId, url: String, background: bool },
     /// A page opened a window that can talk to it, like "Sign in with". Its browser arrives in `Created`.
     OpenWindow { from: TabId, tab: TabId, view: Arc<View>, background: bool },
@@ -944,11 +944,14 @@ wrap_keyboard_handler! {
     impl KeyboardHandler {
         // Runs after the page had its turn, and only if it did not handle the key.
         fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: *mut u8) -> c_int {
-            let bold = event.is_some_and(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.windows_key_code == 'B' as i32 && e.modifiers & input::SHORTCUT != 0);
-            if bold {
-                send(Event::UnusedKey(self.tab));
+            let Some(event) = event else { return 0 };
+            let held = event.modifiers & input::HELD;
+            // F5 and F12 need nothing held.
+            let used = event.type_ == KeyEventType::RAWKEYDOWN && (held & input::SHORTCUT != 0 || matches!(event.windows_key_code, 0x74 | 0x7B));
+            if used {
+                send(Event::UnusedKey(self.tab, event.windows_key_code, held));
             }
-            bold as _
+            used as _
         }
     }
 }
@@ -964,6 +967,7 @@ pub mod input {
     const LEFT_BUTTON: u32 = 1 << 4;
     const COMMAND: u32 = 1 << 7;
     const REPEAT: u32 = 1 << 13;
+    pub const HELD: u32 = SHIFT | CONTROL | ALT | COMMAND;
     /// Command on a Mac, Ctrl elsewhere.
     pub const SHORTCUT: u32 = if cfg!(target_os = "macos") { COMMAND } else { CONTROL };
 
@@ -1029,6 +1033,12 @@ pub mod input {
         }
         // Other alphabets have no key code of their own. The character carries the meaning.
         SYMBOLS.iter().find(|(keys, ..)| keys.contains(c)).map_or((0, 0), |&(_, windows, mac)| (windows, mac))
+    }
+
+    /// Windows key code and held keys, which is how Chromium names a key it gives back.
+    pub fn code(event: &SlintKey) -> (i32, u32) {
+        let first = event.text.chars().next().unwrap_or_default();
+        (special(first).map_or_else(|| printable(first).0, |codes| codes.0), flags(&event.modifiers))
     }
 
     pub fn key(host: &BrowserHost, event: &SlintKey, pressed: bool) {

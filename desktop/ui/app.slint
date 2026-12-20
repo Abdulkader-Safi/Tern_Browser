@@ -48,64 +48,9 @@ export component AppWindow inherits Window {
     forward-focus: shortcuts;
     shortcuts := FocusScope {
         key-pressed(event) => {
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Tab) {
-                Browser.command(event.modifiers.shift ? "previous-tab" : "next-tab");
-                return accept;
-            }
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Backtab) { Browser.command("previous-tab"); return accept; }
-            if (event.text == Key.F5) { Browser.reload(); return accept; }
-            if (event.text == Key.F12) { Browser.command("dev-tools"); return accept; }
-            reject
+            // The list of shortcuts is `shortcut` in browser.rs.
+            Browser.shortcut(event) ? accept : reject
         }
-        KeyBinding { keys: @keys(Control + B); activated => { Browser.cycle-sidebar(); } }
-        KeyBinding { keys: @keys(Control + Shift? + "{"); activated => { Browser.command("previous-tab"); } }
-        KeyBinding { keys: @keys(Control + Shift? + "}"); activated => { Browser.command("next-tab"); } }
-        KeyBinding { keys: @keys(Control + Shift + "["); activated => { Browser.command("previous-tab"); } }
-        KeyBinding { keys: @keys(Control + Shift + "]"); activated => { Browser.command("next-tab"); } }
-        KeyBinding { keys: @keys(Control + Alt + LeftArrow); activated => { Browser.command("previous-tab"); } }
-        KeyBinding { keys: @keys(Control + Alt + RightArrow); activated => { Browser.command("next-tab"); } }
-        KeyBinding { keys: @keys(Control + Shift + R); activated => { Browser.command("hard-reload"); } }
-        KeyBinding { keys: @keys(Control + P); activated => { Browser.command("print"); } }
-        KeyBinding { keys: @keys(Control + Y); activated => { Browser.command("history"); } }
-        KeyBinding { keys: @keys(Control + Alt + B); activated => { Browser.command("bookmarks"); } }
-        KeyBinding { keys: @keys(Control + Alt + P); activated => { Browser.command("pin"); } }
-        KeyBinding { keys: @keys(Control + Alt + I); activated => { Browser.command("dev-tools"); } }
-        KeyBinding { keys: @keys(Control + U); activated => { Browser.command("view-source"); } }
-        KeyBinding { keys: @keys(Control + G); activated => { Browser.command("find-next"); } }
-        KeyBinding { keys: @keys(Control + Shift + G); activated => { Browser.command("find-previous"); } }
-        KeyBinding { keys: @keys(Control + M); activated => { Browser.command("minimize-window"); } }
-        KeyBinding { keys: @keys(Control + Shift + F); activated => { Browser.command("full-screen"); } }
-        KeyBinding { keys: @keys(Control + Meta + F); activated => { Browser.command("full-screen"); } }
-        KeyBinding { keys: @keys(Control + "4"); activated => { Browser.select-space(3); } }
-        KeyBinding { keys: @keys(Control + "5"); activated => { Browser.select-space(4); } }
-        KeyBinding { keys: @keys(Control + "6"); activated => { Browser.select-space(5); } }
-        KeyBinding { keys: @keys(Control + "7"); activated => { Browser.select-space(6); } }
-        KeyBinding { keys: @keys(Control + "8"); activated => { Browser.select-space(7); } }
-        KeyBinding { keys: @keys(Control + "9"); activated => { Browser.select-space(8); } }
-        KeyBinding { keys: @keys(Control + K); activated => { Browser.open-command(""); } }
-        KeyBinding { keys: @keys(Control + L); activated => { Browser.open-command(Browser.current.url); } }
-        KeyBinding { keys: @keys(Control + T); activated => { Browser.new-tab(); } }
-        KeyBinding { keys: @keys(Control + W); activated => { Browser.command("close-tab"); } }
-        KeyBinding { keys: @keys(Control + Shift + T); activated => { Browser.command("reopen-tab"); } }
-        KeyBinding { keys: @keys(Control + R); activated => { Browser.reload(); } }
-        KeyBinding { keys: @keys(Control + F); activated => { Browser.find-open = true; } }
-        KeyBinding { keys: @keys(Control + D); activated => { Browser.toggle-bookmark(); } }
-        KeyBinding { keys: @keys(Control + J); activated => { Browser.toggle-overlay(Overlay.downloads); } }
-        KeyBinding { keys: @keys(Control + "["); activated => { Browser.back(); } }
-        KeyBinding { keys: @keys(Control + "]"); activated => { Browser.forward(); } }
-        KeyBinding { keys: @keys(Control + ","); activated => { Browser.open-settings(""); } }
-        KeyBinding { keys: @keys(Control + Shift + S); activated => { Browser.hide-sidebar(); } }
-        KeyBinding { keys: @keys(Control + Shift + M); activated => { Browser.cycle-sidebar(); } }
-        KeyBinding { keys: @keys(Control + Shift? + "\\"); activated => { Browser.toggle-split(); } }
-        KeyBinding { keys: @keys(Control + Shift? + "|"); activated => { Browser.toggle-split(); } }
-        KeyBinding { keys: @keys(Control + Shift? + "+"); activated => { Browser.command("zoom-in"); } }
-        KeyBinding { keys: @keys(Control + "="); activated => { Browser.command("zoom-in"); } }
-        KeyBinding { keys: @keys(Control + "-"); activated => { Browser.command("zoom-out"); } }
-        KeyBinding { keys: @keys(Control + "0"); activated => { Browser.command("zoom-reset"); } }
-        KeyBinding { keys: @keys(Control + "1"); activated => { Browser.select-space(0); } }
-        KeyBinding { keys: @keys(Control + "2"); activated => { Browser.select-space(1); } }
-        KeyBinding { keys: @keys(Control + "3"); activated => { Browser.select-space(2); } }
-        KeyBinding { keys: @keys(Control + Alt + C); activated => { Browser.command("copy-address"); } }
         KeyBinding { keys: @keys(Escape); activated => { if (Browser.page-menu.open) { Browser.choose-page-menu(-1); } else { Browser.overlay = Overlay.none; } } }
 
         VerticalLayout {

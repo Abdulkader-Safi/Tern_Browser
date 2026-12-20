@@ -203,6 +203,8 @@ export global Browser {
     callback pointer-left(pane: int);
     callback scroll(pane: int, event: PointerScrollEvent, x: length, y: length);
     callback key(event: KeyEvent, pressed: bool) -> bool;
+    // Runs the shortcut, if it is one.
+    callback shortcut(event: KeyEvent) -> bool;
     callback focus-page(focused: bool);
 
     public function open(url: string, behind: bool) {

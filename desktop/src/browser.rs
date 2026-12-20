@@ -187,6 +187,8 @@ pub struct State {
     /// Address of each line on the History page.
     history_rows: Vec<String>,
     click: (f32, f32, std::time::Instant, i32),
+    /// Shortcuts a page has and may not use, oldest first: key code, held keys, command.
+    sent: Vec<(i32, u32, &'static str)>,
     /// The left button went down in a page and is not up yet.
     dragging: bool,
     insecure_hosts: HashSet<String>,
@@ -676,6 +678,89 @@ impl SpaceTabs {
     }
 }
 
+/// What a key does in Tern. "Control" is the Command key on a Mac, and "meta" is Control.
+fn shortcut(event: &slint::language::KeyEvent) -> Option<&'static str> {
+    use slint::platform::Key;
+    let m = &event.modifiers;
+    let text = event.text.to_lowercase();
+    let is = |key: Key| event.text == SharedString::from(key);
+    if is(Key::F5) {
+        return Some("reload");
+    }
+    if is(Key::F12) {
+        return Some("dev-tools");
+    }
+    if (is(Key::Tab) || is(Key::Backtab)) && (m.control || m.meta) {
+        return Some(if m.shift || is(Key::Backtab) { "previous-tab" } else { "next-tab" });
+    }
+    if !m.control || m.meta {
+        return (m.control && text == "f" && !m.shift && !m.alt).then_some("full-screen");
+    }
+    Some(match (text.as_str(), m.shift, m.alt) {
+        _ if m.alt && !m.shift && is(Key::LeftArrow) => "previous-tab",
+        _ if m.alt && !m.shift && is(Key::RightArrow) => "next-tab",
+        ("b", false, true) => "bookmarks",
+        ("p", false, true) => "pin",
+        ("i", false, true) => "dev-tools",
+        ("c", false, true) => "copy-address",
+        (_, _, true) => return None,
+        // Some keyboards type these with Shift and others without.
+        ("{", ..) | ("[", true, _) => "previous-tab",
+        ("}", ..) | ("]", true, _) => "next-tab",
+        ("\\" | "|", ..) => "split",
+        ("+", ..) | ("=", false, _) => "zoom-in",
+        ("r", true, _) => "hard-reload",
+        ("g", true, _) => "find-previous",
+        ("f", true, _) => "full-screen",
+        ("t", true, _) => "reopen-tab",
+        ("s", true, _) => "sidebar",
+        ("m", true, _) => "minimize-sidebar",
+        (_, true, _) => return None,
+        ("b", ..) => "minimize-sidebar",
+        ("p", ..) => "print",
+        ("y", ..) => "history",
+        ("u", ..) => "view-source",
+        ("g", ..) => "find-next",
+        ("m", ..) => "minimize-window",
+        ("k", ..) => "command-bar",
+        ("l", ..) => "address",
+        ("t", ..) => "new-tab",
+        ("w", ..) => "close-tab",
+        ("r", ..) => "reload",
+        ("f", ..) => "find",
+        ("d", ..) => "bookmark",
+        ("j", ..) => "toggle-downloads",
+        ("[", ..) => "back",
+        ("]", ..) => "forward",
+        (",", ..) => "settings",
+        ("-", ..) => "zoom-out",
+        ("0", ..) => "zoom-reset",
+        (n, ..) => ["space-1", "space-2", "space-3", "space-4", "space-5", "space-6", "space-7", "space-8", "space-9"].into_iter().find(|name| name.strip_prefix("space-") == Some(n))?,
+    })
+}
+
+/// Shortcuts a page never gets to see.
+fn is_reserved(name: &str) -> bool {
+    matches!(name, "new-tab" | "close-tab" | "reopen-tab" | "next-tab" | "previous-tab" | "address" | "minimize-window" | "settings") || name.starts_with("space-")
+}
+
+/// Editing keys, for pages that do not handle them.
+fn edit(event: &slint::language::KeyEvent) -> Option<&'static str> {
+    let m = &event.modifiers;
+    if !m.control || m.alt || m.meta {
+        return None;
+    }
+    Some(match event.text.to_lowercase().as_str() {
+        "c" if !m.shift => "copy",
+        "x" => "cut",
+        "v" => "paste",
+        "a" => "select-all",
+        "z" if m.shift => "redo",
+        "z" => "undo",
+        _ => return None,
+    })
+}
+
 impl DownloadEntry {
     fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -720,6 +805,7 @@ impl App {
             menu: Vec::new(),
             history_rows: Vec::new(),
             click: (0.0, 0.0, std::time::Instant::now(), 0),
+            sent: Vec::new(),
             dragging: false,
             insecure_hosts: HashSet::new(),
             armed: (String::new(), std::time::Instant::now()),
@@ -819,11 +905,22 @@ impl App {
                 let script = format!("if ({y} < 0 || {y} > innerHeight - 40) scrollBy({{top: {y} - innerHeight / 3, behavior: 'instant'}})");
                 return self.with_page(|b| engine::evaluate(tab, b, 0, &script));
             }
-            Event::UnusedKey(tab) => {
-                if tab == self.current() {
-                    self.command("minimize-sidebar");
-                }
-                return;
+            Event::UnusedKey(tab, code, flags) => {
+                let sent = self.with(|_, s| {
+                    let at = s.sent.iter().position(|k| (k.0, k.1) == (code, flags))?;
+                    s.sent.drain(..=at).last()
+                });
+                let Some((.., what)) = sent.filter(|_| tab == self.current()) else { return };
+                let edit: fn(&cef::Frame) = match what {
+                    "copy" => |f| f.copy(),
+                    "cut" => |f| f.cut(),
+                    "paste" => |f| f.paste(),
+                    "select-all" => |f| f.select_all(),
+                    "undo" => |f| f.undo(),
+                    "redo" => |f| f.redo(),
+                    _ => return self.command(what),
+                };
+                return self.with_page(|b| _ = b.focused_frame().as_ref().map(edit));
             }
             Event::Fullscreen(tab, true) => {
                 if let Some(host) = self.with(|_, s| if s.panes.contains(&tab) { s.tab(tab).map(|t| shield::host_of(&t.url)) } else { None }) {
@@ -1136,6 +1233,7 @@ impl App {
             host.send_mouse_wheel_event(Some(&input::mouse(x, y, &event.modifiers, false)), event.delta_x as i32, event.delta_y as i32);
         }));
         on!(on_key, |app, event, pressed| app.key(event, pressed));
+        on!(on_shortcut, |app, event| shortcut(&event).inspect(|name| app.command(name)).is_some());
 
         let options = window.global::<Settings>();
         options.on_matches(|page, query| settings::matches(&page, &query));
@@ -1230,38 +1328,25 @@ impl App {
             ui.invoke_choose_page_menu(-1);
             return true;
         }
-        use slint::platform::Key;
-        let switches_tab = [Key::Tab, Key::Backtab].iter().any(|k| event.text == SharedString::from(*k)) && (event.modifiers.control || event.modifiers.meta);
-        if switches_tab || [Key::F5, Key::F12].iter().any(|k| event.text == SharedString::from(*k)) {
+        let id = self.current();
+        let page = self.with(|_, s| s.tab(id).and_then(|t| Some((t.browser.clone()?, t.opened))));
+        let Some((browser, opened)) = page else { return false };
+        let name = shortcut(&event);
+        // Sites have shortcuts of their own, so they go first. `Event::UnusedKey` brings back
+        // what they do not use. A page cannot take the ones that lead away from it, and one
+        // that is not there yet cannot answer.
+        if name.is_some_and(|n| !opened || is_reserved(n)) {
             return false;
         }
-        let browser = { let id = self.current(); self.with(|_, s| s.tab(id).and_then(|t| t.browser.clone())) };
-        let Some(browser) = browser else { return false };
-        if event.modifiers.control {
-            let Some(frame) = browser.focused_frame() else { return false };
-            let edit: fn(&cef::Frame) = match event.text.to_lowercase().as_str() {
-                // Bold, in pages that have it. `Event::UnusedKey` brings it back from the rest.
-                "b" if !event.modifiers.alt && !event.modifiers.shift => {
-                    engine::with_host(&browser, |host| input::key(&host, &event, pressed));
-                    return true;
+        if pressed && let Some(what) = name.or_else(|| edit(&event)) {
+            let (code, flags) = input::code(&event);
+            self.with(|_, s| {
+                s.sent.push((code, flags, what));
+                // Those a page did use are never answered.
+                if s.sent.len() > 20 {
+                    s.sent.remove(0);
                 }
-                "c" if !event.modifiers.alt => |f| f.copy(),
-                "x" => |f| f.cut(),
-                "v" => |f| f.paste(),
-                "a" => |f| f.select_all(),
-                "z" if event.modifiers.shift => |f| f.redo(),
-                "z" => |f| f.undo(),
-                // Moving to the start or end of a line or page is the page's business.
-                t if !event.modifiers.alt && t.chars().all(|c| matches!(c, '\u{F700}'..='\u{F703}') || c == '\u{8}') => {
-                    engine::with_host(&browser, |host| input::key(&host, &event, pressed));
-                    return true;
-                }
-                _ => return false,
-            };
-            if pressed {
-                edit(&frame);
-            }
-            return true;
+            });
         }
         engine::with_host(&browser, |host| {
             if pressed && escape && host.is_fullscreen() == 1 {
@@ -1460,6 +1545,12 @@ impl App {
                     None => self.edit(Editing::NewPin { name, url }),
                 }
             }
+            "back" => self.with_page(|b| b.go_back()),
+            "forward" => self.with_page(|b| b.go_forward()),
+            "reload" => self.reload(),
+            "settings" => self.open_settings(""),
+            "command-bar" => self.open_command(""),
+            "address" => self.open_command(&ui.get_current().url),
             "next-tab" => self.step_tab(1),
             "previous-tab" => self.step_tab(-1),
             "hard-reload" => self.with_page(|b| b.reload_ignore_cache()),
@@ -1513,6 +1604,7 @@ impl App {
             "dev-tools" => self.with_page(|b| engine::with_host(b, |h| h.show_dev_tools(None, None, None, None))),
             "find" => ui.set_find_open(true),
             "downloads" => ui.set_overlay(Overlay::Downloads),
+            "toggle-downloads" => ui.invoke_toggle_overlay(Overlay::Downloads),
             "sidebar" => ui.invoke_hide_sidebar(),
             "minimize-sidebar" => ui.invoke_cycle_sidebar(),
             "layout" => {
@@ -1526,6 +1618,9 @@ impl App {
             _ => {
                 if let Some(space) = name.strip_prefix("move-to-").and_then(|n| n.parse::<usize>().ok()) {
                     self.move_to_space(id, space);
+                }
+                if let Some(space) = name.strip_prefix("space-").and_then(|n| n.parse::<usize>().ok()) {
+                    self.go_to_space(space - 1);
                 }
             }
         }
@@ -2309,7 +2404,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 }
             }
         }
-        Event::UnusedKey(_) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
+        Event::UnusedKey(..) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
     }
 }
 
@@ -2667,5 +2762,31 @@ fn native_view(window: &AppWindow) -> cef::sys::cef_window_handle_t {
         #[cfg(target_os = "linux")]
         Some(RawWindowHandle::Xlib(h)) => h.window as _,
         _ => unsafe { std::mem::zeroed() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_do_one_thing() {
+        let name = |text: &str, held: &str| {
+            let mut event = slint::language::KeyEvent::default();
+            event.text = text.into();
+            let m = &mut event.modifiers;
+            (m.control, m.shift, m.alt, m.meta) = (held.contains('c'), held.contains('s'), held.contains('a'), held.contains('m'));
+            shortcut(&event).or_else(|| edit(&event))
+        };
+        for (text, held, expected) in [
+            ("t", "c", "new-tab"), ("T", "cs", "reopen-tab"), ("}", "cs", "next-tab"), ("[", "c", "back"), ("[", "cs", "previous-tab"), ("\\", "c", "split"),
+            ("1", "c", "space-1"), ("9", "c", "space-9"), ("0", "c", "zoom-reset"), ("f", "cm", "full-screen"), ("f", "c", "find"), ("c", "c", "copy"), ("c", "ca", "copy-address"), ("Z", "cs", "redo"),
+        ] {
+            assert_eq!(name(text, held), Some(expected), "{held} {text}");
+        }
+        // Plain typing, and combinations that belong to the page.
+        for (text, held) in [("t", ""), ("T", "s"), ("a", "m"), ("k", "ca"), ("x", "ca"), ("/", "c"), ("", "c"), ("e", "c")] {
+            assert_eq!(name(text, held), None, "{held} {text}");
+        }
     }
 }
