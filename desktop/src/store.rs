@@ -88,6 +88,9 @@ pub struct Store {
     pub blocked: BTreeMap<u64, u32>,
     pub sidebar_width: f32,
     pub sidebar_mode: u8,
+    /// The saved file could not be read, and was moved out of the way.
+    #[serde(skip)]
+    pub set_aside: bool,
 }
 
 pub fn now() -> u64 {
@@ -112,15 +115,16 @@ pub fn profile_dir() -> PathBuf {
 impl Store {
     pub fn load(profile: &Path) -> Self {
         let path = profile.join("state.json");
-        let mut store = match std::fs::read(&path) {
-            Err(_) => Self::default(),
-            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
-                // Keep the damaged file so nothing is lost when we write a new one.
-                eprintln!("state.json is damaged ({e}), starting fresh");
-                let _ = std::fs::rename(&path, profile.join("state.damaged.json"));
-                Self::default()
-            }),
+        let read = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            file => file.and_then(|text| Ok(serde_json::from_slice(&text)?)),
         };
+        let mut store = read.unwrap_or_else(|e| {
+            // Keep the file so nothing is lost when we write a new one.
+            eprintln!("state.json cannot be read ({e}), starting fresh");
+            let _ = std::fs::rename(&path, profile.join("state.damaged.json"));
+            Self { set_aside: true, ..Self::default() }
+        });
         // New profiles have no Spaces, and files from before they could be edited have no names.
         if store.spaces.iter().all(|s| s.name.is_empty()) {
             store.spaces.resize_with(FIRST_SPACES.len(), Default::default);
@@ -230,6 +234,12 @@ mod tests {
         std::fs::write(dir.join("state.json"), "{oops").unwrap();
         assert!(Store::load(&dir).history.is_empty());
         assert!(dir.join("state.damaged.json").exists());
+        // A file that is there but cannot be read, here because it is a folder.
+        std::fs::remove_file(dir.join("state.damaged.json")).unwrap();
+        assert!(!Store::load(&dir).set_aside);
+        std::fs::create_dir(dir.join("state.json")).unwrap();
+        assert!(Store::load(&dir).set_aside);
+        assert!(dir.join("state.damaged.json").exists() && !dir.join("state.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

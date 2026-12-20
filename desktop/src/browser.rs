@@ -740,6 +740,9 @@ impl App {
             s.apply_prefs();
             load_icons(&s.profile, s.known_hosts());
         });
+        if self.with(|_, s| s.store.set_aside) {
+            self.notice("Your tabs and history could not be read. Tern kept the file as state.damaged.json.");
+        }
         let (app, every_5s) = (self.clone(), Timer::default());
         every_5s.start(TimerMode::Repeated, Duration::from_secs(5), move || app.tick());
         std::mem::forget(every_5s);
