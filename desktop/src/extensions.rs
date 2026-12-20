@@ -20,6 +20,31 @@ pub struct Extension {
     pub detail: String,
     pub on: bool,
     pub icon: Option<Pixels>,
+    /// What it may do and the sites it may do it on, as in its manifest.
+    pub permissions: Vec<String>,
+    /// Name, key code and held keys of each shortcut. See `input::code`.
+    pub shortcuts: Vec<(String, (i32, u32))>,
+}
+
+impl Extension {
+    pub fn may(&self, what: &str) -> bool {
+        self.permissions.iter().any(|p| p == what)
+    }
+}
+
+/// An extension wants something that only Tern can do. The answer goes back with `answer`.
+pub struct Ask {
+    pub id: String,
+    pub session: String,
+    pub call: i64,
+    pub what: Want,
+}
+
+pub enum Want {
+    /// A picture of the tab on screen, as "png" or "jpeg" with this quality.
+    Capture(String, i64),
+    /// Its side panel, with this page.
+    Panel(String),
 }
 
 #[derive(Default)]
@@ -155,8 +180,14 @@ const NUMBERS: i32 = 2;
 /// A worker or a page of an extension. `session` is empty until DevTools is connected to it.
 struct Part {
     target: String,
-    url: String,
+    /// The extension it belongs to.
+    id: String,
     session: String,
+}
+
+/// The extension a page or worker with this address belongs to.
+fn owner(url: &str) -> Option<&str> {
+    url.strip_prefix("chrome-extension://")?.split('/').next()
 }
 
 impl Helper {
@@ -167,44 +198,64 @@ impl Helper {
     }
 
     fn ask_numbers(&self) {
-        if let Some(bridge) = self.parts.iter().find(|p| !p.session.is_empty() && p.url.contains(BRIDGE)) {
+        if let Some(bridge) = self.parts.iter().find(|p| !p.session.is_empty() && p.id == BRIDGE) {
             let params = serde_json::json!({"expression": tab_numbers(&self.target), "awaitPromise": true, "returnByValue": true});
             self.tell(Some(&bridge.session), NUMBERS, "Runtime.evaluate", params);
         }
     }
 
     fn tell_numbers(&self, part: &Part) {
-        if !part.session.is_empty() && !part.url.contains(BRIDGE) {
+        if !part.session.is_empty() && part.id != BRIDGE {
             self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.numbers)}));
         }
     }
 
     // ponytail: a worker never sleeps while DevTools is connected to it, which costs some memory.
     // It has to be like this, or it would wake up without its tabs.
-    fn heard(&mut self, message: &serde_json::Value) {
+    fn heard(&mut self, message: &serde_json::Value) -> Option<Ask> {
         let params = &message["params"];
         let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
         match message["method"].as_str() {
             Some("Target.targetCreated" | "Target.targetInfoChanged") => {
                 let info = &params["targetInfo"];
                 let (target, url) = (text(&info["targetId"]), text(&info["url"]));
+                let id = owner(&url).unwrap_or_default().to_string();
+                // A page that went somewhere else is not the extension any more.
+                for gone in self.parts.extract_if(.., |p| p.target == target && p.id != id).collect::<Vec<_>>() {
+                    self.tell(None, 0, "Target.detachFromTarget", serde_json::json!({"sessionId": gone.session}));
+                }
                 // It lists the parts of every Space.
                 let ours = !self.context.is_empty() && info["browserContextId"] == self.context.as_str() && matches!(info["type"].as_str(), Some("service_worker" | "page"));
-                if ours && url.starts_with("chrome-extension://") && !url.contains(BUILT_IN) && !self.parts.iter().any(|p| p.target == target) {
+                let real = !id.is_empty() && id != BUILT_IN && (id != BRIDGE || info["type"] == "service_worker");
+                if ours && real && !self.parts.iter().any(|p| p.target == target) {
                     self.tell(None, 0, "Target.attachToTarget", serde_json::json!({"targetId": target, "flatten": true}));
-                    self.parts.push(Part { target, url, session: String::new() });
+                    self.parts.push(Part { target, id, session: String::new() });
                 }
             }
             Some("Target.attachedToTarget") => {
-                let Some(at) = self.parts.iter().position(|p| params["targetInfo"]["targetId"] == p.target.as_str()) else { return };
+                let at = self.parts.iter().position(|p| params["targetInfo"]["targetId"] == p.target.as_str())?;
                 self.parts[at].session = text(&params["sessionId"]);
+                self.tell(Some(&self.parts[at].session), 0, "Runtime.enable", serde_json::json!({}));
+                self.tell(Some(&self.parts[at].session), 0, "Runtime.addBinding", serde_json::json!({"name": "ternAsk"}));
                 self.tell_numbers(&self.parts[at]);
-                if self.parts[at].url.contains(BRIDGE) {
+                if self.parts[at].id == BRIDGE {
                     self.ask_numbers();
                 }
             }
             // Before this a worker has nothing to put the tabs in.
-            Some("Inspector.workerScriptLoaded") => self.parts.iter().filter(|p| message["sessionId"] == p.session.as_str()).for_each(|p| if p.url.contains(BRIDGE) { self.ask_numbers() } else { self.tell_numbers(p) }),
+            Some("Inspector.workerScriptLoaded") => self.parts.iter().filter(|p| message["sessionId"] == p.session.as_str()).for_each(|p| if p.id == BRIDGE { self.ask_numbers() } else { self.tell_numbers(p) }),
+            Some("Runtime.bindingCalled") if params["name"] == "ternAsk" => {
+                let part = self.parts.iter().find(|p| message["sessionId"] == p.session.as_str())?;
+                // Who asks comes from Chromium, the rest from the extension.
+                let id = part.id.clone();
+                let wish: serde_json::Value = serde_json::from_str(params["payload"].as_str()?).ok()?;
+                let what = match (wish["capture"].as_str(), wish["panel"].as_str()) {
+                    (Some(format), _) => Want::Capture(if format == "png" { "png" } else { "jpeg" }.into(), wish["quality"].as_i64().unwrap_or(92).clamp(0, 100)),
+                    (_, Some(url)) if owner(url) == Some(&id) => Want::Panel(url.into()),
+                    _ => return None,
+                };
+                return Some(Ask { id, session: part.session.clone(), call: wish["call"].as_i64()?, what });
+            }
             Some("Target.detachedFromTarget") => self.parts.retain(|p| params["sessionId"] != p.session.as_str()),
             Some("Target.targetDestroyed") => self.parts.retain(|p| params["targetId"] != p.target.as_str()),
             Some(_) => {}
@@ -213,20 +264,30 @@ impl Helper {
                     self.context = text(&message["result"]["targetInfo"]["browserContextId"]);
                     self.tell(None, 0, "Target.setDiscoverTargets", serde_json::json!({"discover": true}));
                 }
-                NUMBERS => {
-                    let Some(all) = message["result"]["result"]["value"].as_array() else { return };
+                NUMBERS if self.parts.iter().any(|p| p.id == BRIDGE && message["sessionId"] == p.session.as_str()) => {
+                    let all = message["result"]["result"]["value"].as_array()?;
                     self.numbers = all.iter().filter_map(|n| n.as_i64()).collect();
                     self.parts.iter().for_each(|p| self.tell_numbers(p));
                 }
                 _ => {}
             },
         }
+        None
     }
 }
 
 /// Takes what DevTools sent to the hidden window of this folder.
-pub fn heard(folder: usize, message: &serde_json::Value) {
-    HELPERS.with_borrow_mut(|all| all.iter_mut().filter(|h| h.folder == folder).for_each(|h| h.heard(message)));
+pub fn heard(folder: usize, message: &serde_json::Value) -> Option<Ask> {
+    HELPERS.with_borrow_mut(|all| all.iter_mut().find(|h| h.folder == folder)?.heard(message))
+}
+
+pub fn answer(folder: usize, session: &str, call: i64, answer: Result<&str, &str>) {
+    let script = format!("ternAnswer({call}, {}, {})", serde_json::json!(answer.err()), serde_json::json!(answer.ok()));
+    HELPERS.with_borrow(|all| {
+        if let Some(helper) = all.iter().find(|h| h.folder == folder) {
+            helper.tell(Some(session), 0, "Runtime.evaluate", serde_json::json!({"expression": script}));
+        }
+    });
 }
 
 wrap_dev_tools_message_observer! {
@@ -236,12 +297,28 @@ wrap_dev_tools_message_observer! {
 
     impl DevToolsMessageObserver {
         fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> c_int {
-            if let Some(message) = message.and_then(|m| serde_json::from_slice(m).ok()) {
+            let message: serde_json::Value = message.and_then(|m| serde_json::from_slice(m).ok()).unwrap_or_default();
+            // It also tells everything the extension prints.
+            let wanted = message["method"].as_str().is_none_or(|m| m.starts_with("Target.") || m == "Runtime.bindingCalled" || m == "Inspector.workerScriptLoaded");
+            if wanted {
                 send(Event::Helper(self.folder, message));
             }
             1
         }
     }
+}
+
+/// Answers with the popup behind the button for tab `number`. If the button opens the side
+/// panel, that comes after "panel:". Empty if the extension wants to hear about it itself.
+pub fn button_script(number: i64) -> String {
+    format!(
+        "(async (tabId = {number} || undefined) => {{
+    const popup = await chrome.action?.getPopup({{tabId}});
+    if (popup || !(await chrome.sidePanel?.getPanelBehavior())?.openPanelOnActionClick) return popup || '';
+    const {{path}} = await chrome.sidePanel.getOptions({{tabId}});
+    return path ? 'panel:' + new URL(path, location.origin).href : '';
+}})()"
+    )
 }
 
 /// What a popup prints to its console when its size changes. Only `DisplayEvents` sees it.
@@ -288,8 +365,10 @@ fn list_script() -> String {
         "(() => {{
     const send = async () => {{
         const all = await chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true, includeTerminated: true}});
+        const may = new Map((await chrome.management.getAll()).map(e => [e.id, [...e.permissions, ...e.hostPermissions]]));
         console.log('{LIST}' + JSON.stringify(all.filter(e => e.id != '{BRIDGE}' && e.type == 'EXTENSION').map(e => ({{
-            id: e.id, name: e.name, detail: e.description, on: e.state == 'ENABLED', icon: e.iconUrl,
+            id: e.id, name: e.name, detail: e.description, on: e.state == 'ENABLED', icon: e.iconUrl, may: may.get(e.id) || [],
+            keys: e.commands.filter(c => c.isActive && c.keybinding).map(c => [c.name, c.keybinding]),
         }}))));
     }};
     chrome.developerPrivate.onItemStateChanged.addListener(send);
@@ -312,7 +391,9 @@ fn read_list(json: &str) -> Vec<Extension> {
             // Ids go into scripts and addresses, so only take what is one.
             let id = part("id");
             let real = id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
-            real.then(|| Extension { id, name: part("name"), detail: part("detail"), on: e["on"] == true, icon })
+            let permissions = e["may"].as_array().into_iter().flatten().filter_map(|p| Some(p.as_str()?.to_string())).collect();
+            let shortcuts = e["keys"].as_array().into_iter().flatten().filter_map(|k| Some((k[0].as_str()?.to_string(), crate::engine::input::named(k[1].as_str()?)?))).collect();
+            real.then(|| Extension { id, name: part("name"), detail: part("detail"), on: e["on"] == true, icon, permissions, shortcuts })
         })
         .collect()
 }
@@ -489,6 +570,12 @@ wrap_request_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_is_exact() {
+        assert_eq!(owner("chrome-extension://abc/x.html?chrome-extension://def/"), Some("abc"));
+        assert_eq!(owner("https://a.com/chrome-extension://abc/"), None);
+    }
 
     #[test]
     fn list_takes_only_real_ids() {

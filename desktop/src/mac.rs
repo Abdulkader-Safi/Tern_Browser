@@ -94,3 +94,14 @@ pub fn order_out(view: *mut std::ffi::c_void) {
         }
     }
 }
+
+/// What the key going down now types when Option is not held.
+pub fn key_without_option() -> Option<char> {
+    let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    let event = app.currentEvent().filter(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown)?;
+    // SAFETY: the event is a key going down, the only kind this may be asked of.
+    let text: Option<Retained<AnyObject>> = unsafe { msg_send![&*event, charactersIgnoringModifiers] };
+    // SAFETY: it is an NSString, and its bytes are copied before it goes away.
+    let bytes: *const std::ffi::c_char = unsafe { msg_send![&*text?, UTF8String] };
+    (!bytes.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(bytes) }.to_string_lossy().chars().next()).flatten()
+}

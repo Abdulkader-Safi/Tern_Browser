@@ -43,6 +43,7 @@ const DAY: u64 = 24 * HOUR;
 
 const READ_PROGRESS: i32 = 1;
 const TARGET: i32 = 5;
+const CAPTURE: i32 = 6;
 const PRESS_POPUP: i32 = 7;
 /// The biggest popup an extension can have. The same as in Chrome.
 const POPUP_SIZE: (f32, f32) = (800.0, 600.0);
@@ -106,9 +107,20 @@ enum Step {
     Told,
 }
 
-/// The button of an extension was pressed.
+/// What the person wants from an extension.
+#[derive(Clone)]
+enum Goal {
+    Button,
+    /// One of its shortcuts.
+    Shortcut(String),
+    /// The page for its side panel. The extension asked for this one itself.
+    Panel(String),
+}
+
+/// The button of an extension was pressed, or something like it.
 struct Press {
     id: String,
+    goal: Goal,
     step: Step,
     tab: Tab,
     /// See `extensions::numbers`.
@@ -222,6 +234,10 @@ pub struct State {
     icons: HashMap<String, Image>,
     /// At most one. It stays after the popup closes only if there was none.
     press: Option<Press>,
+    /// The extension that was pressed last, with the tab and site it was for. It may look at those.
+    granted: (String, TabId, String),
+    /// Pictures of tabs on their way to an extension: tab, folder, session, call, format.
+    captures: Vec<(TabId, usize, String, i64, String)>,
     find_text: String,
     /// A page from "Continue reading" that is on its way.
     resume: String,
@@ -734,14 +750,18 @@ impl State {
     }
 
     /// Opens what an extension wants to happen when its button is pressed. `advance_press` goes on.
-    fn press_extension(&mut self, id: &str, window: cef::sys::cef_window_handle_t) {
+    fn press_extension(&mut self, id: &str, goal: Goal, window: cef::sys::cef_window_handle_t) {
         self.end_press();
+        if !matches!(goal, Goal::Panel(_)) {
+            let page = self.web_tab(self.focused);
+            self.granted = (id.into(), page, self.tab(page).map(|t| shield::host_of(&t.url)).unwrap_or_default());
+        }
         let Some(mut context) = self.source().context.clone() else { return };
         let folder = self.source().folder;
         let url = format!("chrome-extension://{id}/manifest.json");
         let tab = Tab { zoom: 1.0, creating: true, view: View::new(POPUP_SIZE, 1.0), ..self.new_tab(PageKind::Web, &url, "") };
         engine::create_browser(tab.id, folder, &url, tab.view.clone(), &mut context, window);
-        self.press = Some(Press { id: id.into(), step: Step::Extension, tab, numbers: extensions::numbers(folder), worker: String::new(), no_popup: false });
+        self.press = Some(Press { id: id.into(), goal, step: Step::Extension, tab, numbers: extensions::numbers(folder), worker: String::new(), no_popup: false });
     }
 
     fn end_press(&mut self) {
@@ -749,6 +769,58 @@ impl State {
             let id = press.tab.id;
             self.put_to_sleep(id);
             self.press = None;
+        }
+    }
+
+    /// The tab on screen that extensions are told about. A side panel is not one.
+    fn web_tab(&mut self, current: TabId) -> TabId {
+        let panes = self.panes;
+        [current, panes[0], panes[1]].into_iter().find(|id| self.tab(*id).is_some_and(|t| shield::is_web(&t.url))).unwrap_or(0)
+    }
+
+    /// Puts the page of a press next to the tab on screen, as the side panel `url`.
+    // ponytail: a side panel is a split view, and goes when another tab is chosen. Give it a
+    // place of its own if people use these a lot.
+    fn show_panel(&mut self, url: &str) {
+        let Some(Press { mut tab, id, .. }) = self.press.take() else { return };
+        let home = format!("chrome-extension://{id}/");
+        for old in self.tabs().iter().filter(|t| t.url.starts_with(&home) && Some(t.id) == self.split).map(|t| t.id).collect::<Vec<_>>() {
+            self.close(old);
+        }
+        tab.title = self.source().extensions.iter().flatten().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default();
+        tab.url = url.into();
+        if let Some(frame) = tab.browser.as_ref().and_then(|b| b.main_frame()) {
+            frame.load_url(Some(&url.into()));
+        }
+        self.split = Some(self.add(tab, true));
+    }
+
+    /// An extension asked for something. Its own permissions decide.
+    fn answer_extension(&mut self, folder: usize, ask: extensions::Ask, window: cef::sys::cef_window_handle_t) {
+        let no = |why| extensions::answer(folder, &ask.session, ask.call, Err(why));
+        let Some(extension) = self.source().extensions.iter().flatten().find(|e| e.id == ask.id).filter(|_| self.source().folder == folder) else { return no("This Space is not on screen") };
+        let (everywhere, when_pressed, panels) = (extension.may("<all_urls>"), extension.may("activeTab"), extension.may("sidePanel"));
+        match ask.what {
+            extensions::Want::Panel(_) if !panels => no("The sidePanel permission is missing"),
+            extensions::Want::Panel(url) => {
+                extensions::answer(folder, &ask.session, ask.call, Ok(""));
+                self.press_extension(&ask.id, Goal::Panel(url), window);
+            }
+            extensions::Want::Capture(format, quality) => {
+                let page = self.web_tab(self.focused);
+                let now = (ask.id.clone(), page, self.tab(page).map(|t| shield::host_of(&t.url)).unwrap_or_default());
+                if !everywhere && !(when_pressed && now == self.granted) {
+                    return no("Either the '<all_urls>' or 'activeTab' permission is required.");
+                }
+                let Some(browser) = self.tab(page).and_then(|t| t.browser.clone()) else { return no("There is no page on screen") };
+                engine::evaluate(page, &browser, 0, "0");
+                let mut params = serde_json::json!({"format": format});
+                if format == "jpeg" {
+                    params["quality"] = quality.into();
+                }
+                engine::tell(&browser, None, CAPTURE, "Page.captureScreenshot", params);
+                self.captures.push((page, folder, ask.session, ask.call, format));
+            }
         }
     }
 
@@ -761,20 +833,29 @@ impl State {
             Step::Extension if press.tab.url.starts_with(&home) => {
                 // This makes sure we hear about the worker.
                 engine::evaluate(tab, &browser, 0, "0");
-                let source = extensions::tabs_script(&press.numbers) + ";" + &extensions::popup_script();
+                let source = extensions::tabs_script(&press.numbers);
                 engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
                 engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source}));
+                if let Goal::Panel(url) = press.goal.clone() {
+                    return self.show_panel(&url);
+                }
                 // The background part sleeps most of the time.
                 engine::tell(&browser, None, 0, "ServiceWorker.enable", serde_json::json!({}));
                 engine::tell(&browser, None, 0, "ServiceWorker.startWorker", serde_json::json!({"scopeURL": home}));
                 engine::tell(&browser, None, 0, "Target.setAutoAttach", serde_json::json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}));
-                let script = format!("chrome.action ? chrome.action.getPopup({{tabId: {} || undefined}}) : ''", press.numbers[0]);
-                engine::evaluate(tab, &browser, PRESS_POPUP, &script);
                 press.step = Step::Told;
+                press.no_popup = matches!(press.goal, Goal::Shortcut(_));
+                if !press.no_popup {
+                    engine::evaluate(tab, &browser, PRESS_POPUP, &extensions::button_script(press.numbers[0]));
+                }
             }
             Step::Told if press.no_popup && !press.worker.is_empty() => {
                 press.no_popup = false;
-                let script = format!("chrome.tabs.get({}).catch(() => undefined).then(tab => chrome.action.onClicked.dispatch(tab && {{...tab, active: true}}))", press.numbers[0]);
+                let event = match &press.goal {
+                    Goal::Shortcut(name) => format!("chrome.commands.onCommand.dispatch({}, ", serde_json::json!(name)),
+                    _ => "chrome.action.onClicked.dispatch(".into(),
+                };
+                let script = format!("chrome.tabs.get({}).catch(() => undefined).then(tab => {event}tab && {{...tab, active: true}}))", press.numbers[0]);
                 let params = serde_json::json!({"expression": script, "userGesture": true});
                 engine::tell(&browser, Some(&press.worker), 0, "Runtime.evaluate", params);
             }
@@ -788,7 +869,7 @@ impl State {
             if self.spaces[source].extensions.is_none() {
                 continue;
             }
-            let active = if self.context_for(self.space) == source { current } else { self.spaces[source].active };
+            let active = if self.context_for(self.space) == source { self.web_tab(current) } else { self.spaces[source].active };
             let (mut target, mut all) = (String::new(), String::new());
             for space in (0..self.spaces.len()).filter(|i| self.context_for(*i) == source).collect::<Vec<_>>() {
                 for tab in self.spaces[space].tabs.iter_mut().filter(|t| shield::is_web(&t.url)) {
@@ -1001,6 +1082,8 @@ impl App {
             closed: Vec::new(),
             icons: HashMap::new(),
             press: None,
+            granted: Default::default(),
+            captures: Vec::new(),
             find_text: String::new(),
             resume: String::new(),
             actions: Vec::new(),
@@ -1447,11 +1530,7 @@ impl App {
         on!(on_query_changed, |app| app.show_hits());
         on!(on_accept, |app, i, new_tab| app.accept(i, new_tab));
         on!(on_download_action, |app, id| app.download_action(id));
-        on!(on_press_extension, |app, id| {
-            let window = native_view(&app.window.unwrap());
-            app.window.unwrap().global::<Ui>().set_overlay(Overlay::None);
-            app.change(|_, s| s.press_extension(&id, window));
-        });
+        on!(on_press_extension, |app, id| app.press_extension(&id, Goal::Button));
         on!(on_extension_closed, |app| app.change(|_, s| if s.press.as_ref().is_some_and(|p| p.step == Step::Popup) { s.end_press() }));
         on!(on_find, |app, text, forward| app.find(&text, forward));
         on!(on_close_find, |app| {
@@ -1492,7 +1571,7 @@ impl App {
             host.send_mouse_wheel_event(Some(&input::mouse(x, y, &event.modifiers, false)), event.delta_x as i32, event.delta_y as i32);
         }));
         on!(on_key, |app, event, pressed| app.key(event, pressed));
-        on!(on_shortcut, |app, event| shortcut(&event).inspect(|name| app.command(name)).is_some());
+        on!(on_shortcut, |app, event| shortcut(&event).inspect(|name| app.command(name)).is_some() || app.extension_shortcut(&event));
 
         let options = window.global::<Settings>();
         options.on_matches(|page, query| settings::matches(&page, &query));
@@ -1579,6 +1658,26 @@ impl App {
         }
     }
 
+    fn press_extension(&self, id: &str, goal: Goal) {
+        let window = self.window.unwrap();
+        window.global::<Ui>().set_overlay(Overlay::None);
+        self.change(|w, s| s.press_extension(id, goal, native_view(w)));
+    }
+
+    /// Tern's own shortcuts come first, then these, then the page's.
+    fn extension_shortcut(&self, event: &slint::language::KeyEvent) -> bool {
+        let code = input::code(event);
+        let found = self.with(|_, s| {
+            let all = s.source().extensions.iter().flatten().filter(|e| e.on);
+            all.flat_map(|e| e.shortcuts.iter().map(|k| (e.id.clone(), k))).find(|(_, k)| k.1 == code).map(|(id, k)| (id, k.0.clone()))
+        });
+        let Some((id, name)) = found else { return false };
+        if !event.repeat {
+            self.press_extension(&id, if name == "_execute_action" { Goal::Button } else { Goal::Shortcut(name) });
+        }
+        true
+    }
+
     /// Returns false for shortcuts, so the window can act on them.
     fn key(&self, event: slint::language::KeyEvent, pressed: bool) -> bool {
         let escape = event.text == SharedString::from(slint::platform::Key::Escape);
@@ -1603,6 +1702,9 @@ impl App {
         // that is not there yet cannot answer.
         if name.is_some_and(|n| !opened || is_reserved(n)) {
             return false;
+        }
+        if pressed && name.is_none() && popup.is_none() && self.extension_shortcut(&event) {
+            return true;
         }
         if pressed && let Some(what) = name.or_else(|| edit(&event)) {
             let (code, flags) = input::code(&event);
@@ -2708,14 +2810,25 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 press.no_popup = true;
                 return s.advance_press();
             }
+            if let Some(url) = popup.strip_prefix("panel:") {
+                return s.show_panel(url);
+            }
             press.step = Step::Popup;
             if let Some(browser) = &press.tab.browser {
+                engine::tell(browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": extensions::popup_script()}));
                 if let Some(frame) = browser.main_frame() {
                     frame.load_url(Some(&popup.as_str().into()));
                 }
             }
             ui.set_extension_frame(Frame::default());
             ui.set_overlay(Overlay::Extension);
+        }
+        Event::Evaluated { tab, id: CAPTURE, value } => {
+            if let Some(at) = s.captures.iter().position(|c| c.0 == tab) {
+                let (_, folder, session, call, format) = s.captures.remove(at);
+                let picture = value.as_str().map(|data| format!("data:image/{format};base64,{data}"));
+                extensions::answer(folder, &session, call, picture.as_deref().ok_or("Could not take the picture"));
+            }
         }
         Event::Evaluated { .. } => {}
         Event::Worker(tab, session) => {
@@ -2738,7 +2851,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             ui.set_extension_height(height);
         }
         Event::HelperOpened => s.live += 1,
-        Event::Helper(folder, message) => extensions::heard(folder, &message),
+        Event::Helper(folder, message) => {
+            if let Some(ask) = extensions::heard(folder, &message) {
+                s.answer_extension(folder, ask, native_view(w));
+            }
+        }
         Event::Extensions(folder, list) => {
             let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
             let before = space.extensions.replace(list);

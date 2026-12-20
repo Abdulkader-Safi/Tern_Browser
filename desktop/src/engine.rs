@@ -513,7 +513,7 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: c_int, success: c_int, result: Option<&[u8]>) {
             let value = result.filter(|_| success == 1).and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok());
-            let value = value.and_then(|v| v.pointer("/result/value").or(v.pointer("/targetInfo/targetId")).cloned()).unwrap_or_default();
+            let value = value.and_then(|v| v.pointer("/result/value").or(v.pointer("/targetInfo/targetId")).or(v.get("data")).cloned()).unwrap_or_default();
             send(Event::Evaluated { tab: self.tab, id: message_id % 10, value });
         }
 
@@ -1215,8 +1215,31 @@ pub mod input {
 
     /// Windows key code and held keys, which is how Chromium names a key it gives back.
     pub fn code(event: &SlintKey) -> (i32, u32) {
-        let first = event.text.chars().next().unwrap_or_default();
+        #[allow(unused_mut)]
+        let mut first = event.text.chars().next().unwrap_or_default();
+        // Option types other characters on a Mac, like a pi for P.
+        #[cfg(target_os = "macos")]
+        if event.modifiers.alt && special(first).is_none() && let Some(plain) = crate::mac::key_without_option() {
+            first = plain;
+        }
         (special(first).map_or_else(|| printable(first).0, |codes| codes.0), flags(&event.modifiers))
+    }
+
+    /// The same for a shortcut the way Chromium writes it: "⇧⌘Y" on a Mac, "Ctrl+Shift+Y" elsewhere.
+    pub fn named(text: &str) -> Option<(i32, u32)> {
+        const HELD_KEYS: [(&str, u32); 8] = [("⌃", CONTROL), ("⌥", ALT), ("⇧", SHIFT), ("⌘", COMMAND), ("Ctrl+", CONTROL), ("Alt+", ALT), ("Shift+", SHIFT), ("Search+", COMMAND)];
+        const NAMES: [(&str, i32); 20] = [
+            ("←", 0x25), ("↑", 0x26), ("→", 0x27), ("↓", 0x28), ("↖", 0x24), ("↘", 0x23), ("⇞", 0x21), ("⇟", 0x22), ("⌦", 0x2E), ("␣", 0x20),
+            ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28), ("Home", 0x24), ("End", 0x23), ("Page Up", 0x21), ("Page Down", 0x22), ("Space", 0x20), ("Delete", 0x2E),
+        ];
+        let (mut rest, mut held) = (text, 0);
+        while let Some((name, flag)) = HELD_KEYS.iter().find(|(name, _)| rest.starts_with(name)) {
+            (rest, held) = (&rest[name.len()..], held | flag);
+        }
+        let named = NAMES.iter().find(|(name, _)| name.eq_ignore_ascii_case(rest)).map(|(_, code)| *code);
+        let mut letters = rest.chars();
+        let code = named.or_else(|| letters.next().filter(|_| letters.next().is_none()).map(|c| printable(c).0))?;
+        (code != 0).then_some((code, held))
     }
 
     pub fn key(host: &BrowserHost, event: &SlintKey, pressed: bool) {
@@ -1258,6 +1281,15 @@ pub mod input {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn reads_the_shortcuts_of_extensions() {
+            assert_eq!(named("⇧⌘Y"), Some((0x59, SHIFT | COMMAND)));
+            assert_eq!(named("⌥⇧,"), Some((0xBC, ALT | SHIFT)));
+            assert_eq!(named("Ctrl+Shift+Left"), Some((0x25, CONTROL | SHIFT)));
+            assert_eq!(named("Media Next Track"), None);
+            assert_eq!(named(""), None);
+        }
 
         #[test]
         fn knows_key_codes() {

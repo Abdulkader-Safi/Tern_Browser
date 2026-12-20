@@ -51,6 +51,33 @@
         chrome.windows.getAll = both(async want => [await browser(want)]);
     }
 
+    // What only Tern can do. It checks if the extension may. See `Ask` in src/extensions.rs.
+    const waiting = new Map();
+    let count = 0;
+    const ask = async what => {
+        for (let i = 0; i < 40 && !globalThis.ternAsk; i++) await new Promise(next => setTimeout(next, 50));
+        return new Promise((resolve, reject) => {
+            waiting.set(++count, {resolve, reject});
+            ternAsk(JSON.stringify({...what, call: count}));
+        });
+    };
+    globalThis.ternAnswer = (call, error, value) => {
+        const {resolve, reject} = waiting.get(call) || {};
+        waiting.delete(call);
+        if (error) reject?.(new Error(error)); else resolve?.(value);
+    };
+    tabs.captureVisibleTab = both(async (...all) => {
+        const {format, quality} = all.find(part => part && typeof part == 'object') || {};
+        return ask({capture: format == 'png' ? 'png' : 'jpeg', quality: quality ?? 92});
+    });
+    if (chrome.sidePanel) {
+        chrome.sidePanel.open = both(async want => {
+            const {path} = await chrome.sidePanel.getOptions({tabId: want?.tabId || active || undefined});
+            if (!path) throw new Error('No side panel to open');
+            return ask({panel: new URL(path, location.origin).href});
+        });
+    }
+
     let turn = Promise.resolve();
     const change = async numbers => {
         const before = active;
