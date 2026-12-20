@@ -97,11 +97,14 @@ export component CommandBar inherits Rectangle {
                         single-line: true;
                         vertical-alignment: center;
                         accessible-label: "Command bar";
-                        init => {
+                        function start() {
                             self.text = Browser.query;
                             self.focus();
                             self.select-all();
                         }
+                        private property <int> request: Browser.query-request;
+                        init => { self.start(); }
+                        changed request => { self.start(); }
                         edited => { Browser.query = self.text; Browser.query-changed(); }
                         key-pressed(event) => {
                             if (event.text == Key.DownArrow) {

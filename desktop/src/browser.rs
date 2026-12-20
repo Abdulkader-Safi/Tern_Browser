@@ -2173,11 +2173,10 @@ impl App {
     fn open_command(&self, text: &str) {
         let window = self.window.unwrap();
         let ui = window.global::<Ui>();
-        // Open it again if it is already open, so the text is selected.
-        ui.set_overlay(Overlay::None);
         ui.set_query(if text == "tern://settings" { "" } else { text }.into());
         ui.set_filter(0);
         ui.set_overlay(Overlay::Command);
+        ui.set_query_request(ui.get_query_request() + 1);
         self.show_hits();
     }
 

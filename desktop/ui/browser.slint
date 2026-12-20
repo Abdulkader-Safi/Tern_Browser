@@ -138,6 +138,8 @@ export global Browser {
     in-out property <bool> window-buttons;
 
     in-out property <string> query;
+    // Goes up when `query` was set from outside the field.
+    in-out property <int> query-request;
     in-out property <int> filter;
     in-out property <[Hit]> hits;
     in-out property <int> selected;
