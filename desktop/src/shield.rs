@@ -194,6 +194,11 @@ pub fn clean(url: &str) -> Option<String> {
     (parsed != before).then(|| parsed.to_string())
 }
 
+/// True if nobody on the network can read what is sent to `url`.
+pub fn is_private(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.scheme() == "https" || is_local(&u))
+}
+
 pub fn is_local(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || !d.contains('.'),

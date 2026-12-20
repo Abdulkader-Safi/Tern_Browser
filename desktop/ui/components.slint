@@ -280,6 +280,7 @@ export component Divider inherits Rectangle {
 export component Field inherits Rectangle {
     in property <string> label;
     in-out property <string> text <=> input.text;
+    in property <InputType> input-type <=> input.input-type;
     callback accepted;
     callback cancelled;
     public function focus-all() { input.focus(); input.select-all(); }

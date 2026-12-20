@@ -8,7 +8,7 @@ use crate::{
     shield::{self, Kind},
     store::{self, Page, Pin, SavedDownload, SavedSpace, Store, now},
 };
-use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplDownloadItemCallback, ImplFrame, ImplRequestContext, MouseButtonType, RequestContext};
+use cef::{Browser, ImplAuthCallback, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplDownloadItemCallback, ImplFrame, ImplRequestContext, MouseButtonType, RequestContext};
 use slint::{Color, ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, winit_030::WinitWindowAccessor};
 use std::{
     cell::RefCell,
@@ -133,6 +133,8 @@ enum Editing {
     NewBookmark,
     Bookmark(String),
     NewSpace,
+    /// The site comes along, so a password cannot go to one that asked later.
+    SignIn(TabId, String),
     Space(usize),
     DeleteSpace(usize),
 }
@@ -152,6 +154,14 @@ struct Pending {
     tab: TabId,
     site: String,
     wants: String,
+}
+
+struct SignIn {
+    tab: TabId,
+    site: String,
+    encrypted: bool,
+    proxy: bool,
+    answer: cef::AuthCallback,
 }
 
 pub struct State {
@@ -179,6 +189,10 @@ pub struct State {
     downloads: Vec<DownloadEntry>,
     /// Oldest first, so the one on screen never changes under the pointer.
     questions: Vec<Pending>,
+    /// Oldest first. Removing one without an answer says no.
+    sign_ins: Vec<SignIn>,
+    /// The last tab and site that got a password. If it asks again, the password was wrong.
+    signed_in: (TabId, String),
     /// When the question on screen appeared.
     asked: std::time::Instant,
     /// The tab that fills the screen, or 0.
@@ -419,6 +433,7 @@ impl State {
 
     /// Closes the page but keeps the tab.
     fn put_to_sleep(&mut self, id: TabId) {
+        self.sign_ins.retain(|q| q.tab != id);
         if let Some(tab) = self.tab(id)
             && let Some(browser) = tab.browser.take()
         {
@@ -800,6 +815,8 @@ impl App {
             actions: Vec::new(),
             downloads,
             questions: Vec::new(),
+            sign_ins: Vec::new(),
+            signed_in: (0, String::new()),
             asked: std::time::Instant::now(),
             fullscreen: 0,
             menu: Vec::new(),
@@ -1092,6 +1109,20 @@ impl App {
             ui.set_fullscreen(false);
             window.window().set_fullscreen(false);
         }
+
+        let wanted = s.sign_ins.iter().find(|q| q.tab == current).map(|q| (q.tab, q.site.clone()));
+        let dialog_open = ui.get_dialog().open;
+        let shown = match &s.editing {
+            Some(Editing::SignIn(tab, site)) if dialog_open => Some((*tab, site.clone())),
+            _ => None,
+        };
+        drop(state);
+        if shown != wanted && (shown.is_some() || !dialog_open) {
+            match wanted {
+                Some((tab, site)) => self.edit(Editing::SignIn(tab, site)),
+                None => ui.set_dialog(Dialog::default()),
+            }
+        }
     }
 
     fn apply_setting(&self, key: &str, index: i32) {
@@ -1168,6 +1199,11 @@ impl App {
         on!(on_menu, |app, what, index, x, y| app.show_menu(&what, index as usize, x, y));
         on!(on_finish_dialog, |app, name, url, color| app.finish_dialog(name.trim(), &url, color as usize));
         on!(on_remove_dialog, |app| app.remove_dialog());
+        on!(on_cancel_dialog, |app| app.change(|_, s| {
+            if let Some(Editing::SignIn(tab, site)) = s.editing.take() {
+                s.sign_ins.retain(|q| (q.tab, &q.site) != (tab, &site));
+            }
+        }));
         on!(on_open_settings, |app, slug| app.open_settings(&slug));
         on!(on_back, |app| app.with_page(|b| b.go_back()));
         on!(on_forward, |app| app.with_page(|b| b.go_forward()));
@@ -1861,6 +1897,20 @@ impl App {
                     let remove = if s.spaces.len() > 1 { "Delete" } else { "" };
                     Dialog { title: "Edit Space".into(), has_name: true, name: space.name.as_str().into(), has_color: true, color: color_of(space.tint), ok: "Save".into(), remove: remove.into(), ..Default::default() }
                 }
+                Editing::SignIn(tab, site) => {
+                    let Some(q) = s.sign_ins.iter().find(|q| (q.tab, &q.site) == (*tab, site)) else { return };
+                    let mut text = format!("{} {site} asks for a user name and password.", if q.proxy { "The proxy" } else { "The site" });
+                    // A page can load something from another site and make it look like its own question.
+                    let here = s.tabs().iter().find(|t| t.id == *tab && t.opened).map(|t| shield::host_of(&t.url)).unwrap_or_default();
+                    if !q.proxy && !here.is_empty() && here != shield::host_of(&format!("http://{site}")) {
+                        text += &format!(" You are still on {here}, which is another site.");
+                    }
+                    if !q.encrypted {
+                        text += " The connection is not encrypted, so others on the network can read what you send.";
+                    }
+                    let error = if s.signed_in == (*tab, site.clone()) { "That user name or password was not accepted." } else { "" };
+                    Dialog { title: "Sign in".into(), text: text.into(), has_name: true, sign_in: true, ok: "Sign in".into(), error: error.into(), ..Default::default() }
+                }
                 Editing::DeleteSpace(at) => {
                     let Some(space) = s.spaces.get(*at) else { return };
                     let tabs = match space.tabs.iter().filter(|t| t.kind == PageKind::Web).count() { 0 => String::new(), 1 => "closes its tab and ".into(), n => format!("closes its {n} tabs and ") };
@@ -1879,6 +1929,17 @@ impl App {
 
     fn finish_dialog(&self, name: &str, url: &str, color: usize) {
         let Some(what) = self.with(|_, s| s.editing.clone()) else { return };
+        if let Editing::SignIn(tab, site) = what {
+            // Closed first, or it would still look open when the next question arrives.
+            self.window.unwrap().global::<Ui>().set_dialog(Dialog::default());
+            return self.change(|_, s| {
+                s.editing = None;
+                for q in s.sign_ins.extract_if(.., |q| (q.tab, &q.site) == (tab, &site)) {
+                    q.answer.cont(Some(&name.into()), Some(&url.into()));
+                }
+                s.signed_in = (tab, site);
+            });
+        }
         let complain = |text: &str| {
             let window = self.window.unwrap();
             let ui = window.global::<Ui>();
@@ -1934,7 +1995,7 @@ impl App {
                     // Makes sure the Space that is left has a tab.
                     go_to = Some(s.space);
                 }
-                Editing::Pin(_) | Editing::Space(_) => {}
+                Editing::Pin(_) | Editing::Space(_) | Editing::SignIn(..) => {}
             }
             s.dirty = true;
             s.editing = None;
@@ -2214,8 +2275,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             tab.url = url;
             tab.opened = true;
             s.dirty = true;
+            s.signed_in = (0, String::new());
             if moved {
                 // The site that asked is gone.
+                s.sign_ins.retain(|q| q.tab != id);
                 for q in s.questions.extract_if(.., |q| q.tab == id) {
                     engine::answer(q.request, false);
                 }
@@ -2381,6 +2444,14 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             } else {
                 s.questions.push(Pending { request, tab, site: shield::host_of(&origin), wants: what.join(" and ") });
                 // A full screen page could draw its own version of the question.
+                if s.fullscreen == tab {
+                    leave_fullscreen(s, tab);
+                }
+            }
+        }
+        Event::SignIn { tab, site, encrypted, proxy, answer } => {
+            if s.tab(tab).is_some() {
+                s.sign_ins.push(SignIn { tab, site, encrypted, proxy, answer });
                 if s.fullscreen == tab {
                     leave_fullscreen(s, tab);
                 }

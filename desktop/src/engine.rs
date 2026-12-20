@@ -55,6 +55,8 @@ pub enum Event {
     Download(Download),
     Evaluated { tab: TabId, id: i32, value: serde_json::Value },
     Ask { tab: TabId, origin: String, what: Vec<&'static str>, request: u64 },
+    /// A server or proxy wants a user name and password. Dropping the callback says no.
+    SignIn { tab: TabId, site: String, encrypted: bool, proxy: bool, answer: AuthCallback },
     Menu(Menu),
     Fullscreen(TabId, bool),
 }
@@ -210,6 +212,8 @@ wrap_app! {
             if let Some(line) = command_line {
                 line.append_switch(Some(&"no-first-run".into()));
                 line.append_switch(Some(&"no-startup-window".into()));
+                // Chrome's own sign-in box cannot be drawn off screen. Without it, `SignIn` is sent.
+                line.append_switch(Some(&"disable-chrome-login-prompt".into()));
                 // Tern upgrades to HTTPS itself and shows its own page when that fails.
                 // Chromium's version ends in a warning page that cannot be used off screen.
                 // The last switch wins, so keep what CEF already turned off.
@@ -691,6 +695,24 @@ wrap_request_handler! {
             if user_gesture == 1 && shield::is_web(&url) {
                 send(Event::Open { from: self.tab, url, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
             }
+            1
+        }
+
+        // Runs on the network thread.
+        fn auth_credentials(
+            &self,
+            _browser: Option<&mut Browser>,
+            origin: Option<&CefString>,
+            proxy: c_int,
+            host: Option<&CefString>,
+            port: c_int,
+            _realm: Option<&CefString>,
+            _scheme: Option<&CefString>,
+            callback: Option<&mut AuthCallback>,
+        ) -> c_int {
+            let Some(callback) = callback else { return 0 };
+            let site = if matches!(port, 80 | 443) { text(host) } else { format!("{}:{port}", text(host)) };
+            send(Event::SignIn { tab: self.tab, site, encrypted: shield::is_private(&text(origin)), proxy: proxy == 1, answer: callback.clone() });
             1
         }
 

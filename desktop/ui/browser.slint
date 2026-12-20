@@ -37,6 +37,8 @@ export struct Dialog {
     name: string,
     has-url: bool,
     url: string,
+    // Asks for a user name and password. The password comes back as the address.
+    sign-in: bool,
     has-color: bool,
     color: int,
     ok: string,
@@ -173,6 +175,7 @@ export global Browser {
     callback open-history(index: int, behind: bool);
     callback finish-dialog(name: string, url: string, color: int);
     callback remove-dialog();
+    callback cancel-dialog();
     callback open-settings(slug: string);
     callback back();
     callback forward();

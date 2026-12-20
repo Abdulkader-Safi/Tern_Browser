@@ -532,7 +532,7 @@ export component DialogPanel inherits Rectangle {
     private property <string> name: Browser.dialog.name;
     private property <string> url: Browser.dialog.url;
     function finish() { Browser.finish-dialog(root.name, root.url, root.tint); }
-    function cancel() { Browser.dialog.open = false; }
+    function cancel() { Browser.dialog.open = false; Browser.cancel-dialog(); }
     background: #12121752;
     TouchArea { clicked => { root.cancel(); } scroll-event(event) => { accept } }
     keys := FocusScope {
@@ -558,9 +558,9 @@ export component DialogPanel inherits Rectangle {
                 }
                 if Browser.dialog.has-name: VerticalLayout {
                     spacing: 6px;
-                    SmallLabel { text: "Name"; }
+                    SmallLabel { text: Browser.dialog.sign-in ? "User name" : "Name"; }
                     Field {
-                        label: "Name";
+                        label: Browser.dialog.sign-in ? "User name" : "Name";
                         text <=> root.name;
                         init => { self.focus-all(); }
                         accepted => { root.finish(); }
@@ -572,6 +572,17 @@ export component DialogPanel inherits Rectangle {
                     SmallLabel { text: "Address"; }
                     Field {
                         label: "Address";
+                        text <=> root.url;
+                        accepted => { root.finish(); }
+                        cancelled => { root.cancel(); }
+                    }
+                }
+                if Browser.dialog.sign-in: VerticalLayout {
+                    spacing: 6px;
+                    SmallLabel { text: "Password"; }
+                    Field {
+                        label: "Password";
+                        input-type: InputType.password;
                         text <=> root.url;
                         accepted => { root.finish(); }
                         cancelled => { root.cancel(); }
