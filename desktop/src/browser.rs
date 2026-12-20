@@ -186,7 +186,7 @@ pub struct State {
     menu: Vec<MenuAction>,
     /// Address of each line on the History page.
     history_rows: Vec<String>,
-    click: (f32, f32, u64, i32),
+    click: (f32, f32, std::time::Instant, i32),
     /// The left button went down in a page and is not up yet.
     dragging: bool,
     insecure_hosts: HashSet<String>,
@@ -719,7 +719,7 @@ impl App {
             fullscreen: 0,
             menu: Vec::new(),
             history_rows: Vec::new(),
-            click: (0.0, 0.0, 0, 0),
+            click: (0.0, 0.0, std::time::Instant::now(), 0),
             dragging: false,
             insecure_hosts: HashSet::new(),
             armed: (String::new(), std::time::Instant::now()),
@@ -1178,6 +1178,7 @@ impl App {
             Button::Middle => (MouseButtonType::MIDDLE, false),
             Button::Back if event.kind == Kind::Down => return self.with_page(|b| b.go_back()),
             Button::Forward if event.kind == Kind::Down => return self.with_page(|b| b.go_forward()),
+            Button::Back | Button::Forward => return,
             _ => (MouseButtonType::LEFT, false),
         };
         match event.kind {
@@ -1190,8 +1191,8 @@ impl App {
                     if !up {
                         // Clicks close together in time and place count as double and triple clicks.
                         let (px, py, at, count) = s.click;
-                        let time = s.started.elapsed().as_millis() as u64;
-                        let again = time.saturating_sub(at) < 400 && (px - x).abs() < 4.0 && (py - y).abs() < 4.0;
+                        let time = std::time::Instant::now();
+                        let again = time - at < Duration::from_millis(400) && (px - x).abs() < 4.0 && (py - y).abs() < 4.0;
                         s.click = (x, y, time, if again { count % 3 + 1 } else { 1 });
                     }
                     s.click.3.max(1)
