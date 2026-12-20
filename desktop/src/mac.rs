@@ -116,6 +116,20 @@ pub fn clear_title_bars() {
     }
 }
 
+/// Makes Chromium's scrollbars, the menus and the system's dialogs light (1), dark (2) or like
+/// the rest of the system. Sites are told too.
+pub fn set_appearance(mode: i32) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    // SAFETY: constants of AppKit.
+    let name = match mode {
+        1 => Some(unsafe { NSAppearanceNameAqua }),
+        2 => Some(unsafe { NSAppearanceNameDarkAqua }),
+        _ => None,
+    };
+    NSApplication::sharedApplication(mtm).setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
+}
+
 /// Whether the scrolling going on now comes from a trackpad, or a mouse like one.
 pub fn scrolls_smoothly() -> bool {
     let Some(mtm) = objc2::MainThreadMarker::new() else { return false };

@@ -1503,7 +1503,11 @@ impl App {
             settings::show(w, key, index);
             let (ui, theme, on) = (w.global::<Ui>(), w.global::<Theme>(), index == 1);
             match key {
-                "theme" => theme.set_mode(index),
+                "theme" => {
+                    theme.set_mode(index);
+                    #[cfg(target_os = "macos")]
+                    crate::mac::set_appearance(index);
+                }
                 "accent" => theme.set_accent(index),
                 "tab-layout" => ui.set_horizontal_tabs(on),
                 "sidebar-side" => ui.set_sidebar_right(on),
