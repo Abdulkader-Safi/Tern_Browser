@@ -1,0 +1,237 @@
+//! Shield: decides which requests to block, and cleans addresses.
+//!
+//! Rules come from EasyList, EasyPrivacy and EasyList Cookie. They are downloaded
+//! to the profile on first run and refreshed every four days.
+
+use adblock::{Engine, request::Request};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::RwLock,
+    time::{Duration, SystemTime},
+};
+use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tracker,
+    Ad,
+    Fingerprint,
+    Banner,
+}
+
+/// What the person chose in settings. Read from Chromium's network thread.
+#[derive(Default)]
+pub struct Config {
+    pub off: bool,
+    pub strict: bool,
+    pub ads: bool,
+    pub fingerprint: bool,
+    pub banners: bool,
+    pub strip_tracking: bool,
+    pub https_only: bool,
+    pub gpc: bool,
+    pub paused_hosts: HashSet<String>,
+    /// Sites opened without encryption on purpose. Forgotten when Tern quits.
+    pub insecure_hosts: HashSet<String>,
+}
+
+struct Lists {
+    trackers: Engine,
+    ads: Engine,
+    banners: Engine,
+}
+
+pub static CONFIG: RwLock<Option<Config>> = RwLock::new(None);
+static LISTS: RwLock<Option<Lists>> = RwLock::new(None);
+
+const SOURCES: [(&str, &str); 3] = [
+    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+    ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
+    ("cookies.txt", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"),
+];
+const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
+
+/// Used until the full lists have arrived, and when there is no connection.
+const STARTER_TRACKERS: &str = "||google-analytics.com^$third-party\n||googletagmanager.com^$third-party\n||connect.facebook.net^$third-party\n||hotjar.com^$third-party\n||segment.io^$third-party\n||mixpanel.com^$third-party\n||scorecardresearch.com^$third-party\n";
+const STARTER_ADS: &str = "||doubleclick.net^$third-party\n||googlesyndication.com^$third-party\n||adnxs.com^$third-party\n||amazon-adsystem.com^$third-party\n||taboola.com^$third-party\n||outbrain.com^$third-party\n||criteo.com^$third-party\n";
+const STARTER_BANNERS: &str = "||cookielaw.org^$third-party\n||cookiebot.com^$third-party\n||onetrust.com^$third-party\n";
+
+// ponytail: a short list of known fingerprinting services. Add canvas and audio
+// protection in the renderer process if blocking by host is not enough.
+const FINGERPRINTERS: [&str; 8] = ["fpjs.io", "fpjscdn.net", "fingerprint.com", "fptls.com", "threatmetrix.com", "online-metrix.net", "iovation.com", "perimeterx.net"];
+
+const TRACKING_PARAMS: [&str; 18] = [
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "twclid", "ttclid", "yclid", "igshid", "igsh", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "mkt_tok", "vero_id", "oly_enc_id",
+];
+
+pub fn load(profile: &Path) {
+    install([STARTER_TRACKERS.into(), STARTER_ADS.into(), STARTER_BANNERS.into()]);
+    let dir = profile.join("lists");
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        let cached = |dir: &Path| SOURCES.map(|(name, _)| std::fs::read_to_string(dir.join(name)).ok());
+        let install_cached = |dir: &Path| {
+            if let [Some(a), Some(b), Some(c)] = cached(dir) {
+                install([a, b, c]);
+            }
+        };
+        install_cached(&dir);
+        let stale: Vec<_> = SOURCES.iter().filter(|(name, _)| is_stale(&dir.join(name))).collect();
+        if !stale.is_empty() {
+            stale.iter().for_each(|(name, url)| download(url, dir.join(name)));
+            install_cached(&dir);
+        }
+    });
+}
+
+fn is_stale(path: &Path) -> bool {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified());
+    modified.map_or(true, |t| SystemTime::now().duration_since(t).unwrap_or_default() > MAX_AGE)
+}
+
+// ponytail: curl ships with macOS, Windows 10 and most Linux systems, so no HTTP client here.
+pub fn download(url: &str, to: PathBuf) {
+    let part = to.with_extension("part");
+    let done = Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "60", "-o"]).arg(&part).arg(url).status();
+    if done.is_ok_and(|s| s.success()) {
+        let _ = std::fs::rename(part, to);
+    } else {
+        eprintln!("could not download {url}");
+    }
+}
+
+fn install([trackers, ads, banners]: [String; 3]) {
+    let lists = Lists {
+        trackers: Engine::new_with_list_text(trackers),
+        ads: Engine::new_with_list_text(ads),
+        banners: Engine::new_with_list_text(banners),
+    };
+    *LISTS.write().unwrap() = Some(lists);
+}
+
+pub fn host_of(url: &str) -> String {
+    Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default()
+}
+
+fn under(host: &str, domain: &str) -> bool {
+    host == domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Returns why a request on `page` should be blocked, or `None` to let it through.
+pub fn check(page: &str, url: &str, resource: &str, method: &str) -> Option<Kind> {
+    let config = CONFIG.read().unwrap();
+    let config = config.as_ref()?;
+    if config.off || config.paused_hosts.contains(&host_of(page)) {
+        return None;
+    }
+    if config.fingerprint && FINGERPRINTERS.iter().any(|d| under(&host_of(url), d)) {
+        return Some(Kind::Fingerprint);
+    }
+    let request = Request::new(url, page, resource, method).ok()?;
+    let lists = LISTS.read().unwrap();
+    let lists = lists.as_ref()?;
+    let hit = |engine: &Engine| engine.check_network_request(&request).should_block();
+    if config.ads && hit(&lists.trackers) {
+        return Some(Kind::Tracker);
+    }
+    if config.ads && hit(&lists.ads) {
+        return Some(Kind::Ad);
+    }
+    if config.banners && hit(&lists.banners) {
+        return Some(Kind::Banner);
+    }
+    (config.strict && resource == "script" && request.is_third_party).then_some(Kind::Tracker)
+}
+
+/// A script that hides ads and cookie banners that are part of the page itself.
+pub fn hiding_script(page: &str) -> Option<String> {
+    let config = CONFIG.read().unwrap();
+    let config = config.as_ref()?;
+    if config.off || config.paused_hosts.contains(&host_of(page)) {
+        return None;
+    }
+    let lists = LISTS.read().unwrap();
+    let lists = lists.as_ref()?;
+    let mut css = String::new();
+    for (on, engine) in [(config.ads, &lists.ads), (config.banners, &lists.banners)] {
+        if on {
+            // One rule each, so a selector Chromium cannot parse does not void the rest.
+            for selector in engine.url_cosmetic_resources(page).hide_selectors {
+                css.push_str(&selector);
+                css.push_str("{display:none!important}\n");
+            }
+        }
+    }
+    if css.is_empty() {
+        return None;
+    }
+    let css = serde_json::to_string(&css).ok()?;
+    Some(format!("(()=>{{const s=new CSSStyleSheet();s.replaceSync({css});document.adoptedStyleSheets.push(s)}})()"))
+}
+
+/// The address to load instead of `url`: encrypted, and without tracking codes.
+pub fn clean(url: &str) -> Option<String> {
+    let config = CONFIG.read().unwrap();
+    let config = config.as_ref()?;
+    let mut parsed = Url::parse(url).ok()?;
+    let before = parsed.clone();
+    if config.https_only && parsed.scheme() == "http" && parsed.port().is_none() && !is_local(&parsed) && !config.insecure_hosts.contains(&host_of(url)) {
+        parsed.set_scheme("https").ok()?;
+    }
+    let tracked = |k: &str| k.starts_with("utm_") || TRACKING_PARAMS.contains(&k);
+    if config.strip_tracking && parsed.query_pairs().any(|(k, _)| tracked(&k)) {
+        // Work on the raw text so every other part of the query stays byte for byte the same.
+        let kept: Vec<&str> = before.query().unwrap_or("").split('&').filter(|p| !tracked(p.split('=').next().unwrap_or(""))).collect();
+        parsed.set_query((!kept.is_empty()).then(|| kept.join("&")).as_deref());
+    }
+    (parsed != before).then(|| parsed.to_string())
+}
+
+pub fn is_local(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || !d.contains('.'),
+        Some(_) => true,
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One test, because the lists and settings are shared by the whole process.
+    #[test]
+    fn blocks_and_cleans() {
+        install([STARTER_TRACKERS.into(), STARTER_ADS.into(), format!("{STARTER_BANNERS}example.com###cookie-wall\n")]);
+        let set = |change: fn(&mut Config)| {
+            let mut config = Config { ads: true, fingerprint: true, banners: true, strip_tracking: true, https_only: true, ..Default::default() };
+            change(&mut config);
+            *CONFIG.write().unwrap() = Some(config);
+        };
+        let page = "https://example.com/";
+        set(|_| {});
+        assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), Some(Kind::Tracker));
+        assert_eq!(check(page, "https://securepubads.g.doubleclick.net/tag.js", "script", "GET"), Some(Kind::Ad));
+        assert_eq!(check(page, "https://cdn.cookielaw.org/otSDKStub.js", "script", "GET"), Some(Kind::Banner));
+        assert_eq!(check(page, "https://m.fpjs.io/x", "xhr", "GET"), Some(Kind::Fingerprint));
+        assert_eq!(check(page, "https://notfpjs.io/x", "xhr", "GET"), None);
+        assert_eq!(check(page, "https://cdn.other.net/app.js", "script", "GET"), None);
+        assert!(hiding_script(page).unwrap().contains("#cookie-wall"));
+
+        assert_eq!(clean("http://example.com/a?utm_source=x&id=7&fbclid=1").as_deref(), Some("https://example.com/a?id=7"));
+        assert_eq!(clean("https://example.com/?utm_source=x").as_deref(), Some("https://example.com/"));
+        assert_eq!(clean("https://example.com/?q=a%20b+c"), None);
+        assert_eq!(clean("http://localhost:3000/"), None);
+        assert_eq!(clean("http://192.168.1.1/"), None);
+
+        set(|c| c.strict = true);
+        assert_eq!(check(page, "https://cdn.other.net/app.js", "script", "GET"), Some(Kind::Tracker));
+        assert_eq!(check(page, "https://static.example.com/app.js", "script", "GET"), None);
+        set(|c| _ = c.paused_hosts.insert("example.com".into()));
+        assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), None);
+        set(|c| c.off = true);
+        assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), None);
+    }
+}

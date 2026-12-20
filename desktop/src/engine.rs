@@ -1,0 +1,945 @@
+//! Chromium, through CEF. Pages are drawn off screen and handed over as pictures.
+//!
+//! CEF calls back in the middle of our own calls to it, so no handler here touches
+//! the browser's state. Handlers only queue an `Event`, and the queue is delivered
+//! once Chromium has finished its turn.
+
+use crate::shield::{self, Kind};
+use cef::{args::Args, *};
+use slint::{Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    os::raw::c_int,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+/// Our own number for a tab. Stays the same when a sleeping tab wakes up.
+pub type TabId = i32;
+
+pub enum Event {
+    ContextReady(usize),
+    Created(TabId, Browser),
+    Closed,
+    Paint(TabId, Pixels),
+    Popup(TabId, Pixels),
+    PopupRect(TabId, Option<[f32; 4]>),
+    Loading { tab: TabId, loading: bool, back: bool, forward: bool },
+    Url(TabId, String),
+    Title(TabId, String),
+    Icon(TabId, Pixels),
+    /// Icons of pinned sites, by host.
+    PinnedIcons(Vec<(String, Pixels)>),
+    /// Where the selected match is, from the top of the visible part of the page.
+    /// `None` if the page has matches but none is selected yet.
+    Found(TabId, Option<i32>),
+    Failed { tab: TabId, reason: String, url: String },
+    Cursor(i32),
+    Open { from: TabId, url: String, background: bool },
+    Blocked(TabId, Kind),
+    Download(Download),
+    Evaluated { tab: TabId, id: i32, value: serde_json::Value },
+    Ask { tab: TabId, origin: String, what: Vec<&'static str>, request: u64 },
+    Menu { tab: TabId, x: f32, y: f32, items: Vec<(i32, String)> },
+    Fullscreen(TabId, bool),
+}
+
+pub struct Download {
+    pub id: u32,
+    pub path: PathBuf,
+    pub received: i64,
+    pub total: i64,
+    pub speed: i64,
+    pub state: DownloadState,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum DownloadState {
+    Active,
+    Paused,
+    Done,
+    Failed,
+}
+
+/// Where downloads go. `ask` shows a save dialog.
+#[derive(Clone, Default)]
+pub struct DownloadTarget {
+    pub folder: PathBuf,
+    pub ask: bool,
+}
+
+enum Answer {
+    Media(MediaAccessCallback, u32),
+    Prompt(PermissionPromptCallback),
+}
+
+type Sink = Rc<dyn Fn(Event)>;
+
+static QUEUE: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
+    static PUMP: Timer = Timer::default();
+    static PUMPING: Cell<bool> = const { Cell::new(false) };
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    static DOWNLOADS: RefCell<HashMap<u32, DownloadItemCallback>> = RefCell::default();
+    static ANSWERS: RefCell<HashMap<u64, Answer>> = RefCell::default();
+    static MENU: RefCell<Option<RunContextMenuCallback>> = const { RefCell::new(None) };
+    static TARGET: RefCell<DownloadTarget> = RefCell::default();
+    static OBSERVERS: RefCell<HashMap<TabId, Registration>> = RefCell::default();
+}
+
+pub fn send(event: Event) {
+    QUEUE.lock().unwrap().push(event);
+}
+
+fn text(s: Option<&CefString>) -> String {
+    s.map(|s| s.to_string()).unwrap_or_default()
+}
+
+// ---- Start, stop and the message pump ----
+
+/// Starts Chromium. `sink` receives every event on the UI thread.
+pub fn start(profile: &Path, args: &Args, sink: Sink) -> Result<(), &'static str> {
+    SINK.set(Some(sink));
+    let settings = Settings {
+        windowless_rendering_enabled: 1,
+        external_message_pump: 1,
+        root_cache_path: path_string(&profile.join("chromium")),
+        cache_path: path_string(&profile.join("chromium/main")),
+        log_file: path_string(&profile.join("chromium.log")),
+        log_severity: LogSeverity::WARNING,
+        keychain_service_name: "Tern Safe Storage".into(),
+        keychain_account_name: "Tern".into(),
+        ..Default::default()
+    };
+    if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut TernApp::new()), std::ptr::null_mut()) != 1 {
+        return Err("Chromium did not start. Another copy of Tern may be using this profile.");
+    }
+    RUNNING.set(true);
+    schedule(0);
+    Ok(())
+}
+
+/// Call after every browser has been told to close. Waits for them, then stops Chromium.
+pub fn stop(open: usize) {
+    let closed = Rc::new(Cell::new(0));
+    let counter = closed.clone();
+    SINK.set(Some(Rc::new(move |event| {
+        if matches!(event, Event::Closed) {
+            counter.set(counter.get() + 1);
+        }
+    })));
+    for _ in 0..300 {
+        if closed.get() >= open {
+            break;
+        }
+        pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    RUNNING.set(false);
+    PUMP.with(Timer::stop);
+    SINK.set(None);
+    DOWNLOADS.take();
+    ANSWERS.take();
+    MENU.take();
+    OBSERVERS.take();
+    QUEUE.lock().unwrap().clear();
+    shutdown();
+}
+
+/// Chromium asks for its next turn through here. 33 ms is the longest it ever waits.
+fn schedule(delay_ms: i64) {
+    let delay = Duration::from_millis(delay_ms.clamp(0, 33) as u64);
+    PUMP.with(|timer| timer.start(TimerMode::SingleShot, delay, pump));
+}
+
+fn pump() {
+    if !RUNNING.get() || PUMPING.get() {
+        return;
+    }
+    PUMPING.set(true);
+    // Chromium normally replaces this with a sooner time while it works.
+    schedule(33);
+    do_message_loop_work();
+    PUMPING.set(false);
+    let events = std::mem::take(&mut *QUEUE.lock().unwrap());
+    if let Some(sink) = SINK.with_borrow(Clone::clone) {
+        events.into_iter().for_each(|event| sink(event));
+    }
+}
+
+fn path_string(path: &Path) -> CefString {
+    path.to_string_lossy().as_ref().into()
+}
+
+wrap_app! {
+    struct TernApp;
+
+    impl App {
+        fn on_before_command_line_processing(&self, _process: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            if let Some(line) = command_line {
+                line.append_switch(Some(&"no-first-run".into()));
+                line.append_switch(Some(&"no-startup-window".into()));
+                // Tern upgrades to HTTPS itself and shows its own page when that fails.
+                // Chromium's version ends in a warning page that cannot be used off screen.
+                // The last switch wins, so keep what CEF already turned off.
+                let name = CefString::from("disable-features");
+                let already = CefString::from(&line.switch_value(Some(&name))).to_string();
+                let off = format!("{already},HttpsUpgrades,HttpsFirstBalancedMode,HttpsFirstBalancedModeAutoEnable");
+                line.append_switch_with_value(Some(&name), Some(&off.trim_start_matches(',').into()));
+                // Every debug build has a new signature, and macOS would ask for the
+                // keychain password each time. Release builds use the real keychain.
+                #[cfg(debug_assertions)]
+                line.append_switch(Some(&"use-mock-keychain".into()));
+            }
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(TernProcess::new())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct TernProcess;
+
+    impl BrowserProcessHandler {
+        // Runs on any thread.
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            let _ = slint::invoke_from_event_loop(move || schedule(delay_ms));
+        }
+    }
+}
+
+// ---- Spaces ----
+
+/// Cookies, logins and cache for one Space. Ready once `ContextReady` arrives.
+pub fn create_context(profile: &Path, space: usize) -> Option<RequestContext> {
+    let settings = RequestContextSettings {
+        cache_path: path_string(&profile.join(format!("chromium/space-{space}"))),
+        ..Default::default()
+    };
+    request_context_create_context(Some(&settings), Some(&mut ContextHandler::new(space)))
+}
+
+wrap_request_context_handler! {
+    struct ContextHandler {
+        space: usize,
+    }
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, _context: Option<&mut RequestContext>) {
+            send(Event::ContextReady(self.space));
+        }
+    }
+}
+
+pub enum Pref<'a> {
+    Int(i32),
+    Bool(bool),
+    Text(&'a str),
+}
+
+/// Changes one of Chromium's own preferences.
+pub fn set_pref(manager: &impl ImplPreferenceManager, name: &str, pref: Pref) {
+    let Some(mut value) = value_create() else { return };
+    match pref {
+        Pref::Int(v) => value.set_int(v),
+        Pref::Bool(v) => value.set_bool(v as _),
+        Pref::Text(v) => value.set_string(Some(&v.into())),
+    };
+    // `CefString::default()` is a null pointer, and CEF ignores the call without this buffer.
+    let mut error = CefString::from("");
+    if manager.set_preference(Some(&name.into()), Some(&mut value), Some(&mut error)) != 1 {
+        eprintln!("Chromium refused {name}: {error}");
+    }
+}
+
+// ---- Tabs ----
+
+/// Size and scale of the area a page is drawn in. Shared with its render handler.
+pub struct View {
+    size: Cell<(f32, f32)>,
+    scale: Cell<f32>,
+}
+
+impl View {
+    pub fn new(size: (f32, f32), scale: f32) -> Arc<Self> {
+        Arc::new(Self { size: Cell::new(size), scale: Cell::new(scale) })
+    }
+
+    /// Returns true if something changed.
+    pub fn set(&self, size: (f32, f32), scale: f32) -> bool {
+        self.size.replace(size) != size || self.scale.replace(scale) != scale
+    }
+}
+
+/// Address of the page in each tab, for the network thread.
+static PAGES: Mutex<Option<HashMap<TabId, String>>> = Mutex::new(None);
+
+fn set_page(tab: TabId, url: &str) {
+    PAGES.lock().unwrap().get_or_insert_default().insert(tab, url.into());
+}
+
+fn page_of(tab: TabId) -> String {
+    PAGES.lock().unwrap().as_ref().and_then(|p| p.get(&tab).cloned()).unwrap_or_default()
+}
+
+/// Opens a page. The browser arrives later, in `Event::Created`.
+pub fn create_browser(tab: TabId, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
+    #[allow(clippy::arc_with_non_send_sync)]
+    let mut client = TernClient::new(
+        RenderEvents::new(tab, view),
+        LoadEvents::new(tab),
+        DisplayEvents::new(tab),
+        FindEvents::new(tab),
+        LifeEvents::new(tab),
+        Requests::new(Resources::new(tab)),
+        DownloadEvents::new(),
+        Permissions::new(tab),
+        Menus::new(tab),
+    );
+    let window = WindowInfo::default().set_as_windowless(parent);
+    let settings = BrowserSettings { windowless_frame_rate: 60, background_color: 0xFFFF_FFFF, ..Default::default() };
+    browser_host_create_browser(Some(&window), Some(&mut client), Some(&url.into()), Some(&settings), None, Some(context));
+}
+
+pub fn with_host(browser: &Browser, f: impl FnOnce(BrowserHost)) {
+    if let Some(host) = browser.host() {
+        f(host);
+    }
+}
+
+/// Runs `script` in the page. The result comes back as `Event::Evaluated` with the same `id`, 0 to 9.
+pub fn evaluate(tab: TabId, browser: &Browser, id: i32, script: &str) {
+    let Some(host) = browser.host() else { return };
+    OBSERVERS.with_borrow_mut(|all| {
+        all.entry(tab).or_insert_with(|| host.add_dev_tools_message_observer(Some(&mut Observer::new(tab))).expect("cannot observe the page"));
+    });
+    if let Some(mut params) = dictionary_value_create() {
+        params.set_string(Some(&"expression".into()), Some(&script.into()));
+        params.set_bool(Some(&"returnByValue".into()), 1);
+        // Chromium ignores a message whose number is not higher than the one before.
+        thread_local!(static SENT: Cell<i32> = const { Cell::new(0) });
+        SENT.set(SENT.get() + 10);
+        host.execute_dev_tools_method(SENT.get() + id, Some(&"Runtime.evaluate".into()), Some(&mut params));
+    }
+}
+
+/// Call when a tab's browser goes away.
+pub fn forget(tab: TabId) {
+    OBSERVERS.with_borrow_mut(|all| all.remove(&tab));
+    if let Some(pages) = PAGES.lock().unwrap().as_mut() {
+        pages.remove(&tab);
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct Observer {
+        tab: TabId,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: c_int, success: c_int, result: Option<&[u8]>) {
+            let value = result.filter(|_| success == 1).and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok());
+            let value = value.and_then(|v| v.pointer("/result/value").cloned()).unwrap_or_default();
+            send(Event::Evaluated { tab: self.tab, id: message_id % 10, value });
+        }
+    }
+}
+
+wrap_client! {
+    struct TernClient {
+        render: RenderHandler,
+        load: LoadHandler,
+        display: DisplayHandler,
+        find: FindHandler,
+        life: LifeSpanHandler,
+        request: RequestHandler,
+        download: DownloadHandler,
+        permission: PermissionHandler,
+        menu: ContextMenuHandler,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> { Some(self.render.clone()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(self.load.clone()) }
+        fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
+        fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life.clone()) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
+    }
+}
+
+/// Chromium paints blue first, Slint wants red first.
+fn to_pixels(bgra: &[u8], width: u32, height: u32) -> Pixels {
+    let mut pixels = Pixels::new(width, height);
+    for (to, from) in pixels.make_mut_bytes().chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+        to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
+    }
+    pixels
+}
+
+wrap_render_handler! {
+    struct RenderEvents {
+        tab: TabId,
+        view: Arc<View>,
+    }
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            if let Some(rect) = rect {
+                let (width, height) = self.view.size.get();
+                *rect = Rect { x: 0, y: 0, width: (width as i32).max(1), height: (height as i32).max(1) };
+            }
+        }
+
+        fn screen_info(&self, browser: Option<&mut Browser>, info: Option<&mut ScreenInfo>) -> c_int {
+            let Some(info) = info else { return 0 };
+            info.device_scale_factor = self.view.scale.get();
+            info.depth = 24;
+            info.depth_per_component = 8;
+            self.view_rect(browser, Some(&mut info.rect));
+            info.available_rect = info.rect.clone();
+            1
+        }
+
+        fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[Rect]>, buffer: *const u8, width: c_int, height: c_int) {
+            if buffer.is_null() || width <= 0 || height <= 0 {
+                return;
+            }
+            // SAFETY: CEF promises width * height * 4 bytes for the length of this call.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer, width as usize * height as usize * 4) };
+            let pixels = to_pixels(bytes, width as u32, height as u32);
+            send(if kind == PaintElementType::VIEW { Event::Paint(self.tab, pixels) } else { Event::Popup(self.tab, pixels) });
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
+            if show == 0 {
+                send(Event::PopupRect(self.tab, None));
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(r) = rect {
+                send(Event::PopupRect(self.tab, Some([r.x as f32, r.y as f32, r.width as f32, r.height as f32])));
+            }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct LoadEvents {
+        tab: TabId,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: c_int, back: c_int, forward: c_int) {
+            send(Event::Loading { tab: self.tab, loading: loading == 1, back: back == 1, forward: forward == 1 });
+        }
+
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            if url.starts_with("http") && let Some(script) = shield::hiding_script(&url) {
+                frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+            }
+        }
+
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, code: Errorcode, reason: Option<&CefString>, url: Option<&CefString>) {
+            // "Aborted" means the person stopped it, or it turned into a download.
+            if frame.is_some_and(|f| f.is_main() == 1) && code != Errorcode::ABORTED {
+                send(Event::Failed { tab: self.tab, reason: text(reason), url: text(url) });
+            }
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct FindEvents {
+        tab: TabId,
+    }
+
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, _id: c_int, count: c_int, rect: Option<&Rect>, active: c_int, last: c_int) {
+            if last == 1 && count > 0 {
+                send(Event::Found(self.tab, rect.filter(|_| active > 0).map(|r| r.y)));
+            }
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct DisplayEvents {
+        tab: TabId,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if frame.is_some_and(|f| f.is_main() == 1) {
+                set_page(self.tab, &text(url));
+                send(Event::Url(self.tab, text(url)));
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            send(Event::Title(self.tab, text(title)));
+        }
+
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, urls: Option<&mut CefStringList>) {
+            // The list is only borrowed, and a clone of it is empty.
+            let first = urls.and_then(|urls| std::mem::take(urls).into_iter().next());
+            if let (Some(url), Some(host)) = (first, browser.and_then(|b| b.host())) {
+                host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut IconArrived::new(self.tab)));
+            }
+        }
+
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: c_int) {
+            send(Event::Fullscreen(self.tab, fullscreen == 1));
+        }
+
+        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: *mut u8, kind: CursorType, _custom: Option<&CursorInfo>) -> c_int {
+            // Numbers match `cursors` in pages.slint.
+            send(Event::Cursor(match kind {
+                CursorType::HAND => 1,
+                CursorType::IBEAM => 2,
+                CursorType::EASTWESTRESIZE | CursorType::COLUMNRESIZE | CursorType::EASTRESIZE | CursorType::WESTRESIZE => 3,
+                CursorType::NORTHSOUTHRESIZE | CursorType::ROWRESIZE | CursorType::NORTHRESIZE | CursorType::SOUTHRESIZE => 4,
+                CursorType::GRAB => 5,
+                CursorType::GRABBING => 6,
+                CursorType::NOTALLOWED | CursorType::NODROP => 7,
+                CursorType::CROSS => 8,
+                CursorType::MOVE => 9,
+                CursorType::WAIT | CursorType::PROGRESS => 10,
+                CursorType::NONE => 11,
+                _ => 0,
+            }));
+            1
+        }
+    }
+}
+
+wrap_download_image_callback! {
+    struct IconArrived {
+        tab: TabId,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _url: Option<&CefString>, _status: c_int, image: Option<&mut Image>) {
+            let (mut width, mut height) = (0, 0);
+            let bitmap = image.and_then(|i| i.as_bitmap(2.0, ColorType::RGBA_8888, AlphaType::PREMULTIPLIED, Some(&mut width), Some(&mut height)));
+            let Some(bitmap) = bitmap else { return };
+            let mut bytes = vec![0; bitmap.size()];
+            bitmap.data(Some(&mut bytes), 0);
+            if width > 0 && height > 0 && bytes.len() == (width * height * 4) as usize {
+                send(Event::Icon(self.tab, Pixels::clone_from_slice(&bytes, width as u32, height as u32)));
+            }
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct LifeEvents {
+        tab: TabId,
+    }
+
+    impl LifeSpanHandler {
+        // ponytail: a pop-up becomes a normal tab, so the page that opened it loses its
+        // link to it. Some "sign in with" windows need that link. Return 0 with a new
+        // client here to keep it.
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: c_int,
+            url: Option<&CefString>,
+            _name: Option<&CefString>,
+            disposition: WindowOpenDisposition,
+            user_gesture: c_int,
+            _features: Option<&PopupFeatures>,
+            _window: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra: Option<&mut Option<DictionaryValue>>,
+            _no_javascript: Option<&mut c_int>,
+        ) -> c_int {
+            let url = text(url);
+            // Pages may not open tabs on their own, only in answer to a click.
+            if user_gesture == 1 && !url.is_empty() && url != "about:blank" {
+                send(Event::Open { from: self.tab, url, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
+            }
+            1
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                send(Event::Created(self.tab, browser.clone()));
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            send(Event::Closed);
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct Requests {
+        resources: ResourceRequestHandler,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            _initiator: Option<&CefString>,
+            _disable_default: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(self.resources.clone())
+        }
+    }
+}
+
+fn resource_name(kind: ResourceType) -> &'static str {
+    match kind {
+        ResourceType::SUB_FRAME => "sub_frame",
+        ResourceType::STYLESHEET => "stylesheet",
+        ResourceType::SCRIPT | ResourceType::WORKER | ResourceType::SHARED_WORKER | ResourceType::SERVICE_WORKER => "script",
+        ResourceType::IMAGE | ResourceType::FAVICON => "image",
+        ResourceType::FONT_RESOURCE => "font",
+        ResourceType::MEDIA => "media",
+        ResourceType::XHR => "xhr",
+        ResourceType::PING | ResourceType::CSP_REPORT => "ping",
+        ResourceType::OBJECT | ResourceType::PLUGIN_RESOURCE => "object",
+        _ => "other",
+    }
+}
+
+wrap_resource_request_handler! {
+    struct Resources {
+        tab: TabId,
+    }
+
+    impl ResourceRequestHandler {
+        // Runs on the network thread, once for every file a page loads.
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CONTINUE };
+            let url = CefString::from(&request.url()).to_string();
+            if !url.starts_with("http") && !url.starts_with("ws") {
+                return ReturnValue::CONTINUE;
+            }
+            let method = CefString::from(&request.method()).to_string();
+            if request.resource_type() == ResourceType::MAIN_FRAME {
+                if method == "GET" && let Some(better) = shield::clean(&url) {
+                    request.set_url(Some(&better.as_str().into()));
+                }
+                set_page(self.tab, &url);
+            } else if let Some(kind) = shield::check(&page_of(self.tab), &url, resource_name(request.resource_type()), &method) {
+                send(Event::Blocked(self.tab, kind));
+                return ReturnValue::CANCEL;
+            }
+            if shield::CONFIG.read().unwrap().as_ref().is_some_and(|c| c.gpc) {
+                request.set_header_by_name(Some(&"Sec-GPC".into()), Some(&"1".into()), 1);
+            }
+            ReturnValue::CONTINUE
+        }
+    }
+}
+
+// ---- Downloads ----
+
+pub fn set_download_target(target: DownloadTarget) {
+    TARGET.set(target);
+}
+
+pub fn with_download(id: u32, f: impl FnOnce(&DownloadItemCallback)) {
+    DOWNLOADS.with_borrow(|all| all.get(&id).map(f));
+}
+
+/// `report.pdf`, then `report (1).pdf`, and so on. Never replaces a file.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    // Keep only the last part, so a site cannot choose another folder.
+    let name = Path::new(name).file_name().map(PathBuf::from).unwrap_or_else(|| "download".into());
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let ending = name.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let numbered = (1..).map(|n| folder.join(format!("{stem} ({n}){ending}")));
+    std::iter::once(folder.join(&name)).chain(numbered).find(|p| !p.exists()).expect("numbers do not run out")
+}
+
+wrap_download_handler! {
+    struct DownloadEvents;
+
+    impl DownloadHandler {
+        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> c_int {
+            1
+        }
+
+        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>, name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> c_int {
+            let target = TARGET.with_borrow(Clone::clone);
+            if let Some(callback) = callback {
+                let path = free_path(&target.folder, &text(name));
+                callback.cont(Some(&path_string(&path)), target.ask as c_int);
+            }
+            1
+        }
+
+        fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>) {
+            let Some(item) = item else { return };
+            let path = PathBuf::from(CefString::from(&item.full_path()).to_string());
+            if path.as_os_str().is_empty() {
+                return;
+            }
+            let id = item.id();
+            let state = if item.is_complete() == 1 {
+                DownloadState::Done
+            } else if item.is_canceled() == 1 || item.is_interrupted() == 1 {
+                DownloadState::Failed
+            } else if item.is_paused() == 1 {
+                DownloadState::Paused
+            } else {
+                DownloadState::Active
+            };
+            DOWNLOADS.with_borrow_mut(|all| match (state, callback) {
+                (DownloadState::Active | DownloadState::Paused, Some(callback)) => drop(all.insert(id, callback.clone())),
+                _ => drop(all.remove(&id)),
+            });
+            send(Event::Download(Download { id, path, received: item.received_bytes(), total: item.total_bytes(), speed: item.current_speed(), state }));
+        }
+    }
+}
+
+// ---- Permissions ----
+
+pub fn answer(request: u64, allow: bool) {
+    match ANSWERS.with_borrow_mut(|all| all.remove(&request)) {
+        Some(Answer::Media(callback, wanted)) if allow => callback.cont(wanted),
+        Some(Answer::Media(callback, _)) => callback.cancel(),
+        Some(Answer::Prompt(callback)) => callback.cont(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY }),
+        None => {}
+    }
+}
+
+/// Names used here match the `perm-` settings.
+fn permission_names(mask: u32) -> Vec<&'static str> {
+    [(4, "camera"), (256, "location"), (4096, "microphone"), (32768, "notifications"), (16, "clipboard"), (16384, "downloads")]
+        .into_iter()
+        .filter_map(|(bit, name)| (mask & bit != 0).then_some(name))
+        .collect()
+}
+
+wrap_permission_handler! {
+    struct Permissions {
+        tab: TabId,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, origin: Option<&CefString>, wanted: u32, callback: Option<&mut MediaAccessCallback>) -> c_int {
+            let Some(callback) = callback else { return 0 };
+            // Bits: 1 and 4 are the microphone and the sound of the computer, 2 and 8 the camera and the screen.
+            let what: Vec<_> = [(1, "microphone"), (2, "camera"), (4 | 8, "screen")].into_iter().filter_map(|(bit, name)| (wanted & bit != 0).then_some(name)).collect();
+            let request = next_request();
+            ANSWERS.with_borrow_mut(|all| all.insert(request, Answer::Media(callback.clone(), wanted)));
+            send(Event::Ask { tab: self.tab, origin: text(origin), what, request });
+            1
+        }
+
+        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _id: u64, origin: Option<&CefString>, wanted: u32, callback: Option<&mut PermissionPromptCallback>) -> c_int {
+            let Some(callback) = callback else { return 0 };
+            let request = next_request();
+            ANSWERS.with_borrow_mut(|all| all.insert(request, Answer::Prompt(callback.clone())));
+            send(Event::Ask { tab: self.tab, origin: text(origin), what: permission_names(wanted), request });
+            1
+        }
+    }
+}
+
+fn next_request() -> u64 {
+    thread_local!(static NEXT: Cell<u64> = const { Cell::new(1) });
+    NEXT.replace(NEXT.get() + 1)
+}
+
+// ---- Right-click menu ----
+
+/// Runs the chosen command, or closes the menu if `None`.
+pub fn choose_menu_item(command: Option<i32>) {
+    if let Some(callback) = MENU.take() {
+        match command {
+            Some(id) => callback.cont(id, EventFlags::default()),
+            None => callback.cancel(),
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct Menus {
+        tab: TabId,
+    }
+
+    impl ContextMenuHandler {
+        fn run_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>, callback: Option<&mut RunContextMenuCallback>) -> c_int {
+            let (Some(params), Some(model), Some(callback)) = (params, model, callback) else { return 0 };
+            let items: Vec<_> = (0..model.count())
+                .filter(|&i| model.is_enabled_at(i) == 1)
+                .map(|i| (model.command_id_at(i), CefString::from(&model.label_at(i)).to_string().replace('&', "")))
+                .filter(|(_, label)| !label.is_empty())
+                .collect();
+            MENU.set(Some(callback.clone()));
+            send(Event::Menu { tab: self.tab, x: params.xcoord() as f32, y: params.ycoord() as f32, items });
+            1
+        }
+    }
+}
+
+// ---- Input ----
+
+pub mod input {
+    use super::*;
+    use slint::language::{KeyEvent as SlintKey, KeyboardModifiers};
+    use slint::platform::Key;
+
+    const SHIFT: u32 = 1 << 1;
+    const CONTROL: u32 = 1 << 2;
+    const ALT: u32 = 1 << 3;
+    const LEFT_BUTTON: u32 = 1 << 4;
+    const COMMAND: u32 = 1 << 7;
+    const REPEAT: u32 = 1 << 13;
+
+    /// Slint's "control" is the Command key on a Mac, and "meta" is Control.
+    pub fn flags(m: &KeyboardModifiers) -> u32 {
+        let (control, meta) = if cfg!(target_os = "macos") { (COMMAND, CONTROL) } else { (CONTROL, COMMAND) };
+        [(m.shift, SHIFT), (m.alt, ALT), (m.control, control), (m.meta, meta)].iter().filter(|(on, _)| *on).map(|(_, f)| f).sum()
+    }
+
+    pub fn mouse(x: f32, y: f32, m: &KeyboardModifiers, dragging: bool) -> MouseEvent {
+        MouseEvent { x: x as i32, y: y as i32, modifiers: flags(m) | if dragging { LEFT_BUTTON } else { 0 } }
+    }
+
+    /// Windows key code, macOS key code and character for keys that do not type text.
+    fn special(c: char) -> Option<(i32, i32, u16)> {
+        let table: [(Key, (i32, i32, u16)); 27] = [
+            (Key::Backspace, (0x08, 51, 0x7F)),
+            (Key::Tab, (0x09, 48, 0x09)),
+            (Key::Backtab, (0x09, 48, 0x19)),
+            (Key::Return, (0x0D, 36, 0x0D)),
+            (Key::Escape, (0x1B, 53, 0x1B)),
+            (Key::Delete, (0x2E, 117, 0xF728)),
+            (Key::UpArrow, (0x26, 126, 0xF700)),
+            (Key::DownArrow, (0x28, 125, 0xF701)),
+            (Key::LeftArrow, (0x25, 123, 0xF702)),
+            (Key::RightArrow, (0x27, 124, 0xF703)),
+            (Key::Home, (0x24, 115, 0xF729)),
+            (Key::End, (0x23, 119, 0xF72B)),
+            (Key::PageUp, (0x21, 116, 0xF72C)),
+            (Key::PageDown, (0x22, 121, 0xF72D)),
+            (Key::Insert, (0x2D, 114, 0xF727)),
+            (Key::F1, (0x70, 122, 0xF704)),
+            (Key::F2, (0x71, 120, 0xF705)),
+            (Key::F3, (0x72, 99, 0xF706)),
+            (Key::F4, (0x73, 118, 0xF707)),
+            (Key::F5, (0x74, 96, 0xF708)),
+            (Key::F6, (0x75, 97, 0xF709)),
+            (Key::F7, (0x76, 98, 0xF70A)),
+            (Key::F8, (0x77, 100, 0xF70B)),
+            (Key::F9, (0x78, 101, 0xF70C)),
+            (Key::F10, (0x79, 109, 0xF70D)),
+            (Key::F11, (0x7A, 103, 0xF70E)),
+            (Key::F12, (0x7B, 111, 0xF70F)),
+        ];
+        table.into_iter().find(|(key, _)| char::from(*key) == c).map(|(_, codes)| codes)
+    }
+
+    /// Windows and macOS key codes for a key that types `c` on a US keyboard.
+    fn printable(c: char) -> (i32, i32) {
+        const MAC_LETTERS: [i32; 26] = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
+        const MAC_DIGITS: [i32; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25];
+        const SYMBOLS: [(&str, i32, i32); 12] = [
+            (" ", 0x20, 49), ("-_", 0xBD, 27), ("=+", 0xBB, 24), ("[{", 0xDB, 33), ("]}", 0xDD, 30), ("\\|", 0xDC, 42),
+            (";:", 0xBA, 41), ("'\"", 0xDE, 39), (",<", 0xBC, 43), (".>", 0xBE, 47), ("/?", 0xBF, 44), ("`~", 0xC0, 50),
+        ];
+        let upper = c.to_ascii_uppercase();
+        if upper.is_ascii_uppercase() {
+            return (upper as i32, MAC_LETTERS[(upper as u8 - b'A') as usize]);
+        }
+        let digit = c.to_digit(10).or_else(|| ")!@#$%^&*(".find(c).map(|i| i as u32));
+        if let Some(digit) = digit {
+            return (0x30 + digit as i32, MAC_DIGITS[digit as usize]);
+        }
+        // Other alphabets have no key code of their own. The character carries the meaning.
+        SYMBOLS.iter().find(|(keys, ..)| keys.contains(c)).map_or((0, 0), |&(_, windows, mac)| (windows, mac))
+    }
+
+    pub fn key(host: &BrowserHost, event: &SlintKey, pressed: bool) {
+        let Some(first) = event.text.chars().next() else { return };
+        let modifiers = flags(&event.modifiers) | if event.repeat { REPEAT } else { 0 };
+        let special = special(first);
+        // Modifier keys on their own arrive as control characters. The page sees them as flags.
+        if special.is_none() && first.is_control() {
+            return;
+        }
+        let (windows, mac, character) = special.unwrap_or_else(|| {
+            let (windows, mac) = printable(first);
+            (windows, mac, first as u32 as u16)
+        });
+        let make = |type_, character| KeyEvent {
+            type_,
+            modifiers,
+            windows_key_code: windows,
+            native_key_code: mac,
+            character,
+            unmodified_character: character,
+            ..Default::default()
+        };
+        if !pressed {
+            return host.send_key_event(Some(&make(KeyEventType::KEYUP, character)));
+        }
+        host.send_key_event(Some(&make(KeyEventType::RAWKEYDOWN, character)));
+        let types_text = special.is_none() || matches!(first, '\n' | '\t') || first == char::from(Key::Return);
+        if types_text && !event.modifiers.control && !event.modifiers.meta {
+            let units: Vec<u16> = if special.is_some() { vec![character] } else { event.text.encode_utf16().collect() };
+            for unit in units {
+                // For a typed character the "key code" is the character itself.
+                let event = KeyEvent { windows_key_code: unit as i32, ..make(KeyEventType::CHAR, unit) };
+                host.send_key_event(Some(&event));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn knows_key_codes() {
+            assert_eq!(printable('a'), (0x41, 0));
+            assert_eq!(printable('Z'), (0x5A, 6));
+            assert_eq!(printable('!'), (0x31, 18));
+            assert_eq!(printable('?'), (0xBF, 44));
+            assert_eq!(printable('م'), (0, 0));
+            assert_eq!(special(Key::LeftArrow.into()).unwrap().0, 0x25);
+        }
+
+        #[test]
+        fn downloads_stay_in_their_folder() {
+            let dir = std::env::temp_dir();
+            assert_eq!(free_path(&dir, "../../evil-tern-test.sh"), dir.join("evil-tern-test.sh"));
+            let taken = dir.join(format!("tern-{}.txt", std::process::id()));
+            std::fs::write(&taken, "").unwrap();
+            let next = free_path(&dir, taken.file_name().unwrap().to_str().unwrap());
+            assert_eq!(next, dir.join(format!("tern-{} (1).txt", std::process::id())));
+            std::fs::remove_file(taken).unwrap();
+        }
+    }
+}

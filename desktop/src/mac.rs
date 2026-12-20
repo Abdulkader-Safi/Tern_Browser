@@ -1,0 +1,60 @@
+//! Chromium needs an `NSApplication` that can say whether it is handling an event.
+
+use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
+use objc2::{DefinedClass, define_class, extern_methods, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
+use objc2_app_kit::{NSApplication, NSEvent};
+use std::cell::Cell;
+
+#[derive(Default)]
+pub struct Ivars {
+    handling: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSApplication))]
+    #[ivars = Ivars]
+    struct TernApplication;
+
+    impl TernApplication {
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            let before = self.ivars().handling.replace(true);
+            let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+            self.ivars().handling.set(before);
+        }
+
+        // The default ends the process on the spot, before Chromium can save cookies.
+        #[unsafe(method(terminate:))]
+        fn terminate(&self, _sender: Option<&AnyObject>) {
+            let _ = slint::quit_event_loop();
+        }
+    }
+
+    unsafe impl CrAppProtocol for TernApplication {
+        #[unsafe(method(isHandlingSendEvent))]
+        unsafe fn is_handling_send_event(&self) -> Bool {
+            Bool::new(self.ivars().handling.get())
+        }
+    }
+
+    unsafe impl CrAppControlProtocol for TernApplication {
+        #[unsafe(method(setHandlingSendEvent:))]
+        unsafe fn set_handling_send_event(&self, handling: Bool) {
+            self.ivars().handling.set(handling.as_bool());
+        }
+    }
+
+    unsafe impl CefAppProtocol for TernApplication {}
+);
+
+impl TernApplication {
+    extern_methods! {
+        #[unsafe(method(sharedApplication))]
+        fn shared() -> Retained<Self>;
+    }
+}
+
+/// Must run before anything else asks for the shared application.
+pub fn create_application() {
+    let _ = TernApplication::shared();
+}

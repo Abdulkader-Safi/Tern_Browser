@@ -2,15 +2,40 @@
 name = "tern"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 publish = false
+default-run = "tern"
+
+[[bin]]
+name = "tern"
+path = "src/main.rs"
+
+# Chromium runs pages, GPU work and plugins in separate processes. On macOS
+# each one needs its own small app, and this is the program inside them.
+[[bin]]
+name = "tern_helper"
+path = "src/helper.rs"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+cef = { version = "158.1.1", default-features = false, features = ["sandbox"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 slint = { version = "~1.19", features = ["unstable-winit-030"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 
 [build-dependencies]
 slint-build = "~1.19"
 
-# Keep dependencies fast in dev builds. Page frames are copied on every paint.
+# Page frames are converted on every paint, which is too slow without optimization.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 2
