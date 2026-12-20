@@ -9,7 +9,7 @@ export component Welcome inherits Rectangle {
     // Filled in by Rust with the browsers found on this computer.
     in property <[Choice]> browsers;
     private property <int> step;
-    private property <[int]> picks: [0, 0, 0, 0];
+    private property <[int]> picks: [0, 0, 0];
     private property <[Step]> steps: [
         { nav: "Bring your stuff", title: "Bring your stuff with you", body: browsers.length > 0 ? "Tern found these browsers on this computer. Pick one and we copy your bookmarks, history, open tabs and extensions. Nothing leaves your device." : "Tern found no other browser it can import from on this computer.", choices: browsers },
         { nav: "Pick a search engine", title: "Pick a search engine", body: "Used in the address bar and the command bar.", choices: [
@@ -23,11 +23,10 @@ export component Welcome inherits Rectangle {
             { title: "Strict", detail: "Also blocks third-party scripts and may break some pages.", letter: "S", tint: #d98a00 },
             { title: "Off", detail: "Blocks nothing.", letter: "O", tint: #7c8291 },
         ] },
-        { nav: "Sync your devices", title: "Sync your devices", body: "Sync is not available in this version. Your tabs, history and bookmarks stay on this computer." },
     ];
 
     function advance() {
-        if (step < 3) {
+        if (step < steps.length - 1) {
             step += 1;
         } else {
             Browser.finish-welcome(picks[1], picks[2], picks[0]);
@@ -58,7 +57,7 @@ export component Welcome inherits Rectangle {
                         HorizontalLayout { alignment: start; Image { source: @image-url("icons/logo-mark.svg"); width: 64px; height: 64px; } }
                         Label { text: "Welcome to Tern"; font-size: 34px; lh: 40px; letter-spacing: -0.8px; font-weight: 600; color: #f2f1ec; wrap: word-wrap; }
                         Label {
-                            text: "Four quick steps and you are set. Everything here can be changed later in Settings.";
+                            text: "Three quick steps and you are set. Everything here can be changed later in Settings.";
                             font-size: 15px;
                             lh: 23px;
                             color: #b4b7c0;
@@ -93,7 +92,7 @@ export component Welcome inherits Rectangle {
                     padding-top: 44px;
                     padding-bottom: 40px;
                     spacing: 16px;
-                    Eyebrow { text: "STEP " + (root.step + 1) + " OF 4"; color: Theme.accent-coral; }
+                    Eyebrow { text: "STEP " + (root.step + 1) + " OF " + root.steps.length; color: Theme.accent-coral; }
                     Label { text: root.steps[root.step].title; font-size: 28px; lh: 36px; letter-spacing: -0.5px; font-weight: 600; }
                     Label { text: root.steps[root.step].body; color: Theme.text-secondary; wrap: word-wrap; }
                     VerticalLayout {
@@ -145,7 +144,7 @@ export component Welcome inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         Button {
                             text: root.step == 0 && root.browsers.length > 0 && root.picks[0] >= 0 ? "Import from " + root.browsers[root.picks[0]].title
-                                : root.step == 3 ? "Start browsing" : "Continue";
+                                : root.step == root.steps.length - 1 ? "Start browsing" : "Continue";
                             kind: ButtonKind.primary;
                             clicked => { root.advance(); }
                         }

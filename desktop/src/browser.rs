@@ -1514,7 +1514,6 @@ impl App {
                 "compact" => ui.set_compact(on),
                 "start-pinned" => ui.set_show_pinned(on),
                 "start-continue" => ui.set_show_reading(on),
-                "start-devices" => ui.set_show_devices(on),
                 "start-report" => ui.set_show_report(on),
                 "dev-tools" => ui.set_dev_tools(on),
                 "third-party-cookies" | "font-size" | "min-font" | "secure-dns" => s.apply_prefs(),

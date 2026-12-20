@@ -50,7 +50,6 @@ export global Settings {
             { title: "START PAGE", rows: [
                 { kind: RowKind.toggle, key: "start-pinned", title: "Show pinned sites", index: 1 },
                 { kind: RowKind.toggle, key: "start-continue", title: "Show Continue reading", index: 1 },
-                { kind: RowKind.toggle, key: "start-devices", title: "Show tabs from your other devices", index: 1 },
                 { kind: RowKind.toggle, key: "start-report", title: "Show the weekly Shield report", index: 1 },
             ] },
             { title: "IMPORT", rows: [] },
@@ -142,24 +141,6 @@ export global Settings {
                 { kind: RowKind.toggle, key: "fill-addresses", title: "Addresses", index: 1 },
                 { kind: RowKind.toggle, key: "fill-cards", title: "Payment cards", desc: "Asks for your fingerprint, face or device password before filling a card.", index: 1 },
                 { kind: RowKind.secondary, key: "export-passwords", title: "Export passwords", desc: "Saves a CSV file. Anyone with the file can read your passwords.", value: "Export" },
-            ] },
-        ] },
-        { name: "Sync and devices", slug: "sync-devices", intro: "Your Spaces, tabs and passwords on every device.", icon: Icons.sync, sections: [
-            { title: "WHAT TO SYNC", rows: [
-                { kind: RowKind.toggle, key: "sync-tabs", title: "Tabs and Spaces", index: 1 },
-                { kind: RowKind.toggle, key: "sync-bookmarks", title: "Bookmarks and reading list", index: 1 },
-                { kind: RowKind.toggle, key: "sync-history", title: "History", index: 1 },
-                { kind: RowKind.toggle, key: "sync-passwords", title: "Passwords and passkeys", index: 1 },
-                { kind: RowKind.toggle, key: "sync-settings", title: "Settings", index: 1 },
-                { kind: RowKind.toggle, key: "sync-extensions", title: "Extensions", desc: "Desktop and Android only." },
-            ] },
-            { title: "ENCRYPTION", rows: [
-                { kind: RowKind.info, title: "End-to-end encrypted", desc: "Only your devices can read your data. Tern cannot, and neither can anyone who breaks into our servers.", value: "Not set up" },
-                { kind: RowKind.secondary, key: "recovery-key", title: "Recovery key", desc: "You need it to sign in on a new device if you lose all your others.", value: "Show" },
-            ] },
-            { title: "YOUR DEVICES", rows: [
-                { kind: RowKind.info, title: "This computer", desc: "This device", icon: Icons.monitor },
-                { kind: RowKind.toggle, key: "send-tabs", title: "Let my devices send tabs to each other", index: 1 },
             ] },
         ] },
         { name: "Downloads", slug: "downloads", intro: "Where files go and what happens after.", icon: Icons.download, sections: [

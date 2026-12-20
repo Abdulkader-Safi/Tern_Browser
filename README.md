@@ -86,11 +86,11 @@ Edit or remove your pinned sites, import from another browser, and choose which 
   <img src="docs/screenshots/settings-light.webp" alt="The General page of settings, with a list of pinned sites">
 </picture>
 
-There is also find in page, downloads, page zoom, import from Chrome, Edge, Brave, Vivaldi and Dia, and 17 pages of settings for people who open settings first.
+There is also find in page, downloads, page zoom, import from Chrome, Edge, Brave, Vivaldi and Dia, and 16 pages of settings for people who open settings first.
 
 ## How private is it?
 
-History, bookmarks, tabs and settings stay in a profile folder on your computer. Tern has no server, no analytics and no sync, so it has nowhere to send them.
+History, bookmarks, tabs and settings stay in a profile folder on your computer. Tern has no server, no analytics, no accounts and no sync, so it has nowhere to send them.
 
 Tern itself goes online for one thing: it downloads the block lists. The icons of the sites pinned when you first start it come with the app, and every other icon arrives when you open the site. Everything else is the pages you open and the search engine you pick. The engine is Chromium, and we haven't yet checked every request Chromium makes on its own.
 
@@ -101,7 +101,7 @@ No. It opens real websites and we test it on them, but it's an early build and h
 What's missing or rough today:
 
 - Chrome Web Store extensions work, with their popups, shortcuts and side panels. Pin the ones you use to the toolbar; every Space has its own choice. An extension that works on the page you press it on (`activeTab`) asks once per site. A few of those can't ask, and they can't change the page yet.
-- Sync, the assistant, reader view and private windows aren't built. Their settings say "Not available yet".
+- The assistant, reader view and private windows aren't built. Their settings say "Not available yet".
 - Some cookie banners still show up, and some video ads get through.
 - Typing that needs an input method, such as Japanese or Chinese, doesn't work in web pages.
 - It only runs on a Mac. Windows is switched off until Chromium's sandbox works there, and the Linux code has never been built. The iPhone and Android apps haven't been started.
@@ -123,7 +123,7 @@ You need Rust 1.95 or newer, Xcode's command line tools and CMake. The first bui
 
 That is a build for working on Tern. It has its own profile, "Tern Dev", and its cookies are locked with a key that isn't secret, so don't sign in to anything that matters there.
 
-To use Tern, run `./run-mac.sh --install`. It puts the release build in your Applications folder, with the key to your cookies in the Mac's Keychain. macOS may ask whether Tern can use "Chromium Safe Storage". That's the key.
+To use Tern, run `./run-mac.sh --install`. It puts the release build in your Applications folder, with the key to your cookies in the Mac's Keychain. After an update, macOS may ask whether Tern can use "Tern Safe Storage". That's the key.
 
 Run the tests with `cargo test` in the same folder.
 

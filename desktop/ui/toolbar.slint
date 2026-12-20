@@ -148,7 +148,6 @@ export component Toolbar inherits Rectangle {
             }
         }
         VerticalLayout { alignment: center; IconButton { icon: Icons.blocks; label: "Extensions"; clicked => { Browser.command("extensions"); } } }
-        VerticalLayout { alignment: center; IconButton { icon: Icons.user; label: "Account"; clicked => { Browser.open-settings("sync-devices"); } } }
         VerticalLayout { alignment: center; IconButton { icon: Icons.more; label: "Menu"; clicked => { Browser.toggle-overlay(Overlay.menu); } } }
     }
 }

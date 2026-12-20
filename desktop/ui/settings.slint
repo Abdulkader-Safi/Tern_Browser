@@ -247,32 +247,6 @@ export component SettingsView inherits Rectangle {
                     Label { text: root.page.name; font-size: 28px; lh: 36px; letter-spacing: -0.5px; font-weight: 600; }
                     Label { text: root.page.intro; color: Theme.text-secondary; }
                 }
-                if root.page.slug == "sync-devices": Card {
-                    HorizontalLayout {
-                        padding: 16px;
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        spacing: 14px;
-                        Rectangle {
-                            width: 44px;
-                            height: 44px;
-                            border-radius: 22px;
-                            background: Theme.accent-default;
-                            Icon { icon: Icons.user; size: 20px; tint: Theme.text-on-accent; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            horizontal-stretch: 1;
-                            Label { text: "Your Tern account"; font-weight: 500; }
-                            SmallLabel { text: "Not signed in. Sync is not available in this version."; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Button { text: "Sign in"; enabled: false; }
-                        }
-                    }
-                }
                 if root.page.slug == "about-tern": Card {
                     HorizontalLayout {
                         padding: 20px;

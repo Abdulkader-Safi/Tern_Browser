@@ -115,9 +115,9 @@ export component StartPage inherits Rectangle {
                             }
                         }
                     }
-                    if Browser.show-reading || Browser.show-devices: HorizontalLayout {
+                    if Browser.show-reading: HorizontalLayout {
                         spacing: 16px;
-                        if Browser.show-reading: Card {
+                        Card {
                             title: "Continue reading";
                             if Browser.reading.length == 0: SmallLabel { text: "Pages you have not finished show up here."; wrap: word-wrap; }
                             for item in Browser.reading: Rectangle {
@@ -147,10 +147,6 @@ export component StartPage inherits Rectangle {
                                 }
                                 Press { label: item.title; clicked => { Browser.resume(item.url); Browser.open(item.url, self.modified); } middle-clicked => { Browser.resume(item.url); Browser.open-behind(item.url); } }
                             }
-                        }
-                        if Browser.show-devices: Card {
-                            title: "From your other devices";
-                            SmallLabel { text: "Tabs from your phone show up here once sync is available."; wrap: word-wrap; }
                         }
                     }
                     if Browser.show-report: Rectangle {
