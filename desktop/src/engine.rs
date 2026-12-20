@@ -67,6 +67,8 @@ pub enum Event {
     Grown(TabId, f32, f32),
     /// Everything installed in a Space's folder.
     Extensions(usize, Vec<extensions::Extension>),
+    /// An extension in a folder has a mistake in it.
+    NotLoaded(String),
     /// An extension opened a tab in the Space with this folder.
     ExtensionTab(usize, String),
     /// A browser that is not a tab. `Closed` comes for it too, with tab 0.

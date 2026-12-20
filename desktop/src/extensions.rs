@@ -122,6 +122,17 @@ pub fn set_on(folder: usize, id: &str, on: bool) {
     run(folder, &format!("chrome.management.setEnabled({id:?}, {on})"));
 }
 
+/// Chromium switches off what came from a folder while developer mode is off.
+pub fn set_developer_mode(folder: usize, on: bool) {
+    run(folder, &format!("chrome.developerPrivate.updateProfileConfiguration({{inDeveloperMode: {on}}})"));
+}
+
+/// Asks for a folder with an extension that is not from the store, and adds it.
+pub fn load(folder: usize) {
+    // Closing the chooser is an error too, but not one to talk about.
+    run(folder, &format!("chrome.developerPrivate.loadUnpacked({{failQuietly: true, populateError: true}}).then(e => e?.error && console.log('{NOT_LOADED}' + e.error)).catch(() => 0)"));
+}
+
 /// Chromium asks before it removes one. Its question belongs to the hidden window, so that comes
 /// up until there is an answer: see-through, and in the place of ours.
 // ponytail: only see-through on macOS. The other systems need their own way before Tern ships there.
@@ -358,6 +369,7 @@ addEventListener('DOMContentLoaded', () => {{
 
 const LIST: &str = "tern:extensions";
 const ANSWERED: &str = "tern:answered";
+const NOT_LOADED: &str = "tern:not-loaded ";
 
 /// Prints the list to the console, where `HelperDisplay` picks it up.
 fn list_script() -> String {
@@ -438,6 +450,28 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(HelperLife::new(self.folder)) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(HelperLoad::new(self.folder)) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(HelperDisplay::new(self.folder)) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(HelperDialogs::new()) }
+    }
+}
+
+wrap_dialog_handler! {
+    struct HelperDialogs;
+
+    impl DialogHandler {
+        // Chromium would hang its own from the hidden window.
+        #[cfg(target_os = "macos")]
+        fn on_file_dialog(&self, _browser: Option<&mut Browser>, _mode: FileDialogMode, _title: Option<&CefString>, _path: Option<&CefString>, _filters: Option<&mut CefStringList>, _extensions: Option<&mut CefStringList>, _descriptions: Option<&mut CefStringList>, callback: Option<&mut FileDialogCallback>) -> c_int {
+            let Some(callback) = callback else { return 0 };
+            match crate::mac::choose_folder() {
+                Some(path) => {
+                    let mut paths = CefStringList::new();
+                    paths.append(&path);
+                    callback.cont(Some(&mut paths));
+                }
+                None => callback.cancel(),
+            }
+            1
+        }
     }
 }
 
@@ -489,6 +523,10 @@ wrap_display_handler! {
             if message == ANSWERED {
                 let window = HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == self.folder).and_then(|h| h.window.clone()));
                 window.inspect(|w| w.hide());
+                return 1;
+            }
+            if let Some(why) = message.strip_prefix(NOT_LOADED) {
+                send(Event::NotLoaded(why.into()));
                 return 1;
             }
             let Some(list) = message.strip_prefix(LIST) else { return 0 };

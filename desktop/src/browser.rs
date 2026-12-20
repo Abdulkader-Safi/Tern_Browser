@@ -107,6 +107,20 @@ enum Step {
     Told,
 }
 
+struct Capture {
+    tab: TabId,
+    origin: String,
+    folder: usize,
+    session: String,
+    call: i64,
+    format: String,
+}
+
+/// Scheme, host and port.
+fn origin(url: &str) -> String {
+    url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/")
+}
+
 /// What the person wants from an extension.
 #[derive(Clone)]
 enum Goal {
@@ -234,10 +248,13 @@ pub struct State {
     icons: HashMap<String, Image>,
     /// At most one. It stays after the popup closes only if there was none.
     press: Option<Press>,
-    /// The extension that was pressed last, with the tab and site it was for. It may look at those.
+    /// The extension that was pressed last, with the tab and site it was for. It may look at
+    /// those until the tab goes to another site.
     granted: (String, TabId, String),
-    /// Pictures of tabs on their way to an extension: tab, folder, session, call, format.
-    captures: Vec<(TabId, usize, String, i64, String)>,
+    /// When that was.
+    pressed: std::time::Instant,
+    /// A picture on its way to an extension. One at a time, so nobody gets one for somebody else.
+    capture: Option<Capture>,
     find_text: String,
     /// A page from "Continue reading" that is on its way.
     resume: String,
@@ -357,7 +374,7 @@ fn show_extensions(w: &AppWindow, s: &State) {
         picture: e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default(),
     };
     ui.set_extensions(model(all.iter().filter(|e| e.on).map(item).collect()));
-    settings::show_extensions(w, all);
+    settings::show_extensions(w, all, s.on("extensions-dev"));
 }
 
 fn show_spaces(w: &AppWindow, s: &State) {
@@ -754,7 +771,8 @@ impl State {
         self.end_press();
         if !matches!(goal, Goal::Panel(_)) {
             let page = self.web_tab(self.focused);
-            self.granted = (id.into(), page, self.tab(page).map(|t| shield::host_of(&t.url)).unwrap_or_default());
+            self.granted = (id.into(), page, self.tab(page).map(|t| origin(&t.url)).unwrap_or_default());
+            self.pressed = std::time::Instant::now();
         }
         let Some(mut context) = self.source().context.clone() else { return };
         let folder = self.source().folder;
@@ -782,8 +800,11 @@ impl State {
     // ponytail: a side panel is a split view, and goes when another tab is chosen. Give it a
     // place of its own if people use these a lot.
     fn show_panel(&mut self, url: &str) {
+        let Some(home) = self.press.as_ref().map(|p| format!("chrome-extension://{}/", p.id)) else { return };
+        if !url.starts_with(&home) {
+            return self.end_press();
+        }
         let Some(Press { mut tab, id, .. }) = self.press.take() else { return };
-        let home = format!("chrome-extension://{id}/");
         for old in self.tabs().iter().filter(|t| t.url.starts_with(&home) && Some(t.id) == self.split).map(|t| t.id).collect::<Vec<_>>() {
             self.close(old);
         }
@@ -802,24 +823,30 @@ impl State {
         let (everywhere, when_pressed, panels) = (extension.may("<all_urls>"), extension.may("activeTab"), extension.may("sidePanel"));
         match ask.what {
             extensions::Want::Panel(_) if !panels => no("The sidePanel permission is missing"),
+            // Chrome wants a click too. This one can have been anywhere in Tern.
+            extensions::Want::Panel(_) if self.pressed.elapsed().min(self.click.2.elapsed()) > Duration::from_secs(5) => no("A side panel can only open after a click"),
+            extensions::Want::Panel(_) if self.press.as_ref().is_some_and(|p| p.id != ask.id && p.step == Step::Popup) => no("Another extension is open"),
             extensions::Want::Panel(url) => {
                 extensions::answer(folder, &ask.session, ask.call, Ok(""));
                 self.press_extension(&ask.id, Goal::Panel(url), window);
             }
             extensions::Want::Capture(format, quality) => {
                 let page = self.web_tab(self.focused);
-                let now = (ask.id.clone(), page, self.tab(page).map(|t| shield::host_of(&t.url)).unwrap_or_default());
+                let now = (ask.id.clone(), page, self.tab(page).map(|t| origin(&t.url)).unwrap_or_default());
                 if !everywhere && !(when_pressed && now == self.granted) {
                     return no("Either the '<all_urls>' or 'activeTab' permission is required.");
                 }
                 let Some(browser) = self.tab(page).and_then(|t| t.browser.clone()) else { return no("There is no page on screen") };
+                if let Some(last) = self.capture.as_ref().map(|c| c.tab) && self.tab(last).is_some_and(|t| t.browser.is_some()) {
+                    return no("One picture at a time");
+                }
                 engine::evaluate(page, &browser, 0, "0");
                 let mut params = serde_json::json!({"format": format});
                 if format == "jpeg" {
                     params["quality"] = quality.into();
                 }
                 engine::tell(&browser, None, CAPTURE, "Page.captureScreenshot", params);
-                self.captures.push((page, folder, ask.session, ask.call, format));
+                self.capture = Some(Capture { tab: page, origin: now.2, folder, session: ask.session, call: ask.call, format });
             }
         }
     }
@@ -1083,7 +1110,8 @@ impl App {
             icons: HashMap::new(),
             press: None,
             granted: Default::default(),
-            captures: Vec::new(),
+            pressed: std::time::Instant::now(),
+            capture: None,
             find_text: String::new(),
             resume: String::new(),
             actions: Vec::new(),
@@ -1438,6 +1466,13 @@ impl App {
                 "start-report" => ui.set_show_report(on),
                 "dev-tools" => ui.set_dev_tools(on),
                 "third-party-cookies" | "font-size" | "min-font" | "secure-dns" => s.apply_prefs(),
+                "extensions-dev" => {
+                    if on {
+                        (0..s.spaces.len()).for_each(|space| s.watch_extensions(space));
+                    }
+                    s.spaces.iter().for_each(|space| extensions::set_developer_mode(space.folder, on));
+                    show_extensions(w, s);
+                }
                 "download-folder" | "download-ask" => s.apply_download_target(),
                 _ => s.apply_shield(),
             }
@@ -2417,6 +2452,7 @@ impl App {
         self.with(|_, s| s.armed.0.clear());
         match key {
             "import" => self.import(0),
+            "load-extension" => extensions::load(self.with(|_, s| s.source().folder)),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             _ if key.starts_with("ext-") => {
                 let over = native_view(&self.window.unwrap());
@@ -2559,7 +2595,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::ContextReady(folder) => {
             if let Some(at) = s.spaces.iter().position(|space| space.folder == folder) {
                 s.spaces[at].ready = true;
-                if extensions::any_in(&engine::space_folder(&s.profile, folder)) {
+                // The ones from a folder are not in there.
+                if extensions::any_in(&engine::space_folder(&s.profile, folder)) || s.on("extensions-dev") {
                     s.watch_extensions(at);
                 }
             }
@@ -2573,6 +2610,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                     tab.shown = true;
                     tab.browser = Some(browser);
                     tab.target = None;
+                    // The browser before this one does not answer any more.
+                    s.capture.take_if(|c| c.tab == id);
                 }
                 // The tab was closed while its page was starting.
                 None => engine::with_host(&browser, |host| host.close_browser(1)),
@@ -2632,6 +2671,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 return;
             }
             let moved = shield::host_of(&url) != shield::host_of(&tab.url);
+            let left = origin(&url) != origin(&tab.url);
             if moved {
                 tab.icon = None;
             }
@@ -2643,6 +2683,9 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             tab.opened = true;
             s.dirty = true;
             s.signed_in = (0, String::new());
+            if left && s.granted.1 == id {
+                s.granted = Default::default();
+            }
             if store && let Some(space) = s.space_of(id) {
                 s.watch_extensions(s.context_for(space));
             }
@@ -2824,11 +2867,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             ui.set_overlay(Overlay::Extension);
         }
         Event::Evaluated { tab, id: CAPTURE, value } => {
-            if let Some(at) = s.captures.iter().position(|c| c.0 == tab) {
-                let (_, folder, session, call, format) = s.captures.remove(at);
-                let picture = value.as_str().map(|data| format!("data:image/{format};base64,{data}"));
-                extensions::answer(folder, &session, call, picture.as_deref().ok_or("Could not take the picture"));
-            }
+            let Some(c) = s.capture.take_if(|c| c.tab == tab) else { return };
+            // The tab may be somewhere else by now.
+            let same = s.tab(tab).is_some_and(|t| origin(&t.url) == c.origin);
+            let picture = value.as_str().filter(|_| same).map(|data| format!("data:image/{};base64,{data}", c.format));
+            extensions::answer(c.folder, &c.session, c.call, picture.as_deref().ok_or("Could not take the picture"));
         }
         Event::Evaluated { .. } => {}
         Event::Worker(tab, session) => {
@@ -2859,12 +2902,16 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::Extensions(folder, list) => {
             let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
             let before = space.extensions.replace(list);
+            if before.is_none() {
+                extensions::set_developer_mode(folder, s.store.settings.get("extensions-dev") == Some(&1));
+            }
             let new = before.and_then(|old| space.extensions.iter().flatten().find(|e| !old.iter().any(|o| o.id == e.id)).map(|e| e.name.clone()));
             if let Some(name) = new {
                 notice(w, &format!("{name} was added. It is under the Extensions button."));
             }
             show_extensions(w, s);
         }
+        Event::NotLoaded(why) => notice(w, &format!("The extension could not be added. {why}")),
         Event::ExtensionTab(folder, url) => {
             if url.starts_with("chrome://extensions") {
                 // Where extensions send people to change a permission.
@@ -3293,6 +3340,12 @@ fn native_view(window: &AppWindow) -> cef::sys::cef_window_handle_t {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_has_scheme_and_port() {
+        assert_eq!(origin("https://a.com:8/x/y"), "https://a.com:8");
+        assert_ne!(origin("http://a.com/"), origin("https://a.com/"));
+    }
 
     #[test]
     fn shortcuts_do_one_thing() {

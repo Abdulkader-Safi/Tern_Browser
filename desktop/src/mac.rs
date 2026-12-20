@@ -105,3 +105,17 @@ pub fn key_without_option() -> Option<char> {
     let bytes: *const std::ffi::c_char = unsafe { msg_send![&*text?, UTF8String] };
     (!bytes.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(bytes) }.to_string_lossy().chars().next()).flatten()
 }
+
+/// Lets someone pick a folder.
+pub fn choose_folder() -> Option<String> {
+    // SAFETY: plain calls on a panel that lives until the end of this function. The path is copied.
+    unsafe {
+        let panel: Retained<AnyObject> = msg_send![objc2::class!(NSOpenPanel), openPanel];
+        let _: () = msg_send![&*panel, setCanChooseFiles: false];
+        let _: () = msg_send![&*panel, setCanChooseDirectories: true];
+        let chosen: isize = msg_send![&*panel, runModal];
+        let url: Option<Retained<AnyObject>> = msg_send![&*panel, URL];
+        let path: *const std::ffi::c_char = msg_send![&*url.filter(|_| chosen == 1)?, fileSystemRepresentation];
+        (!path.is_null()).then(|| std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned())
+    }
+}

@@ -15,7 +15,7 @@ const WORKING: &[&str] = &[
     "clear-on-quit", "clear-data", "https-only", "secure-dns", "gpc",
     "download-folder", "download-ask", "download-panel",
     "perm-location", "perm-camera", "perm-microphone", "perm-notifications", "perm-clipboard", "perm-downloads",
-    "web-store", "memory-saver", "sleep-after", "min-font", "dev-tools", "reset-settings", "delete-data", "licenses",
+    "web-store", "extensions-dev", "memory-saver", "sleep-after", "min-font", "dev-tools", "reset-settings", "delete-data", "licenses",
 ];
 
 fn for_each_row(window: &AppWindow, mut change: impl FnMut(&mut crate::SettingRow) -> bool) {
@@ -63,7 +63,7 @@ pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
 }
 
 /// Lists what is installed in the Space on screen.
-pub fn show_extensions(window: &AppWindow, all: &[Extension]) {
+pub fn show_extensions(window: &AppWindow, all: &[Extension], developer: bool) {
     for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "extensions") {
         for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "INSTALLED") {
             let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();
@@ -82,6 +82,10 @@ pub fn show_extensions(window: &AppWindow, all: &[Extension]) {
                 .collect();
             if rows.is_empty() {
                 rows.push(SettingRow { kind: RowKind::Info, title: "No extensions installed".into(), ..Default::default() });
+            }
+            if developer {
+                let desc = "For extensions you are working on. Only add ones you trust.";
+                rows.push(SettingRow { kind: RowKind::Secondary, key: "load-extension".into(), title: "Load from a folder".into(), desc: desc.into(), value: "Choose".into(), ..Default::default() });
             }
             section.rows = ModelRc::new(VecModel::from(rows));
             page.sections.set_row_data(i, section);
