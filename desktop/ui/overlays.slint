@@ -269,15 +269,20 @@ export component ShieldPanel inherits Panel {
             }
             VerticalLayout { alignment: center; Toggle { on: root.on; label: "Shield on this site"; toggled => { Browser.toggle-shield(); } } }
         }
-        HorizontalLayout {
+        stats := GridLayout {
+            property <length> column: (root.width - 2px - 36px - 8px) / 2;
             padding-left: 18px;
             padding-right: 18px;
             padding-bottom: 16px;
             spacing: 8px;
-            Stat { count: Browser.counts.trackers; name: "Trackers"; }
-            Stat { count: Browser.counts.ads; name: "Ads"; }
-            Stat { count: Browser.counts.fingerprint; name: "Fingerprint scripts"; }
-            Stat { count: Browser.counts.banners; name: "Cookie banner"; }
+            Row {
+                Stat { width: stats.column; count: Browser.counts.trackers; name: "Trackers"; }
+                Stat { width: stats.column; count: Browser.counts.ads; name: "Ads"; }
+            }
+            Row {
+                Stat { width: stats.column; count: Browser.counts.fingerprint; name: "Fingerprint scripts"; }
+                Stat { width: stats.column; count: Browser.counts.banners; name: "Cookie banner"; }
+            }
         }
         Divider { }
         VerticalLayout {
