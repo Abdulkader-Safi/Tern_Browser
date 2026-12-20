@@ -462,12 +462,7 @@ impl State {
         if self.is_downloading(id)
             && let Some(browser) = self.tab(id).and_then(|t| t.browser.take())
         {
-            // The page itself goes, so it cannot play or run on unseen.
-            if let Some(frame) = browser.main_frame() {
-                frame.load_url(Some(&"about:blank".into()));
-            }
-            engine::with_host(&browser, |host| host.was_hidden(1));
-            engine::forget(id);
+            engine::park(id, &browser);
             self.downloading.push((id, browser));
         }
         self.put_to_sleep(id);
@@ -2473,7 +2468,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 (_, i) => i,
             };
             let choices: Vec<_> = what.iter().map(choice).collect();
-            if what.is_empty() || choices.contains(&2) {
+            if what.is_empty() || s.tab(tab).is_none() || choices.contains(&2) {
                 engine::answer(request, false);
             } else if choices.iter().all(|c| *c == 1) {
                 engine::answer(request, true);

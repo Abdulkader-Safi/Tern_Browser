@@ -371,6 +371,7 @@ fn new_client(tab: TabId, space: usize, view: Arc<View>) -> Client {
         Permissions::new(tab),
         Menus::new(tab),
         Keys::new(tab),
+        Dialogs::new(tab),
     )
 }
 
@@ -419,6 +420,40 @@ pub fn ask_if_playing(browser: &Browser) {
     }
 }
 
+thread_local!(static PARKED: RefCell<Vec<TabId>> = const { RefCell::new(Vec::new()) });
+
+/// Replaces the page of a closed tab with nothing, and keeps it that way. Its downloads go on.
+pub fn park(tab: TabId, browser: &Browser) {
+    forget(tab);
+    PARKED.with_borrow_mut(|all| all.push(tab));
+    with_host(browser, |host| {
+        host.set_audio_muted(1);
+        host.was_hidden(1);
+    });
+    if let Some(frame) = browser.main_frame() {
+        frame.load_url(Some(&"about:blank".into()));
+    }
+}
+
+fn is_parked(tab: TabId) -> bool {
+    PARKED.with_borrow(|all| all.contains(&tab))
+}
+
+wrap_jsdialog_handler! {
+    struct Dialogs {
+        tab: TabId,
+    }
+
+    impl JsdialogHandler {
+        // A closed tab may not ask "Leave this page?".
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _text: Option<&CefString>, _reload: c_int, callback: Option<&mut JsdialogCallback>) -> c_int {
+            let Some(callback) = callback.filter(|_| is_parked(self.tab)) else { return 0 };
+            callback.cont(1, None);
+            1
+        }
+    }
+}
+
 /// Call when a tab's browser goes away.
 pub fn forget(tab: TabId) {
     OBSERVERS.with_borrow_mut(|all| all.remove(&tab));
@@ -453,6 +488,7 @@ wrap_client! {
         permission: PermissionHandler,
         menu: ContextMenuHandler,
         keys: KeyboardHandler,
+        dialogs: JsdialogHandler,
     }
 
     impl Client {
@@ -466,6 +502,7 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(self.keys.clone()) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.dialogs.clone()) }
     }
 }
 
@@ -719,6 +756,10 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: c_int, _is_redirect: c_int) -> c_int {
+            (is_parked(self.tab) && request.is_some_and(|r| CefString::from(&r.url()).to_string() != "about:blank")) as _
+        }
+
         // Middle click, or a click with Command, Ctrl or Shift held.
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, url: Option<&CefString>, disposition: WindowOpenDisposition, user_gesture: c_int) -> c_int {
             let url = text(url);
