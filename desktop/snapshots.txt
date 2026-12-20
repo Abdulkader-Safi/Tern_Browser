@@ -1,0 +1,42 @@
+# Steps for TERN_SNAPSHOTS. The names match the screens in Figma.
+size 1440 900
+wait 1500
+welcome on
+shot 6-first-run
+welcome off
+shot 3-start
+open https://en.wikipedia.org/wiki/Arctic_tern
+wait 6000
+shot 1-window
+keys Control k
+type tern
+wait 400
+shot 2-command-bar
+keys Escape
+command new-tab
+open https://www.theguardian.com/international
+wait 9000
+panel shield
+shot 4-shield
+panel none
+command split
+wait 1500
+shot 4-split
+command split
+set theme 2
+set tab-layout 1
+panel downloads
+wait 500
+shot 5-horizontal-dark
+panel none
+set tab-layout 0
+sidebar mini
+wait 500
+shot sidebar-mini
+sidebar hidden
+wait 500
+shot sidebar-hidden
+sidebar full
+set theme 1
+size 1280 995
+settings-shots

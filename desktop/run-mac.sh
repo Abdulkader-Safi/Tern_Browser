@@ -1,0 +1,70 @@
+#!/bin/sh
+# Builds Tern, puts it in an app bundle with Chromium, and starts it.
+# Usage: ./run-mac.sh [--release] [--build-only]
+set -e
+cd "$(dirname "$0")"
+profile=debug flag= run=yes
+for arg; do
+    case $arg in
+        --release) profile=release flag=--release ;;
+        --build-only) run= ;;
+        *) echo "unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
+cargo build $flag
+
+app=target/$profile/Tern.app
+contents=$app/Contents
+framework="Chromium Embedded Framework.framework"
+mkdir -p "$contents/MacOS" "$contents/Frameworks"
+
+# plist <folder> <program> <bundle id> <extra keys>
+plist() {
+    cat > "$1/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>$2</string>
+<key>CFBundleExecutable</key><string>$2</string>
+<key>CFBundleIdentifier</key><string>$3</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>0.1.0</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSHighResolutionCapable</key><true/>
+$4
+</dict></plist>
+PLIST
+}
+
+if [ ! -d "$contents/Frameworks/$framework" ]; then
+    # Newest first, because an updated engine leaves the old download behind.
+    source=$(ls -td target/$profile/build/cef-dll-sys*/out/cef_*/"$framework" target/$profile/build/cef-dll-sys/*/out/cef_*/"$framework" 2>/dev/null | head -1)
+    [ -n "$source" ] || { echo "Chromium was not downloaded, run cargo clean and try again" >&2; exit 1; }
+    cp -Rc "$source" "$contents/Frameworks/"
+fi
+
+plist "$contents" Tern app.tern.browser "<key>NSCameraUsageDescription</key><string>A site you allowed wants to use the camera.</string>
+<key>NSMicrophoneUsageDescription</key><string>A site you allowed wants to use the microphone.</string>
+<key>NSLocationUsageDescription</key><string>A site you allowed wants to know where you are.</string>"
+rm -f "$contents/MacOS/Tern"
+cp "target/$profile/tern" "$contents/MacOS/Tern"
+
+for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
+    name="Tern Helper$kind"
+    helper="$contents/Frameworks/$name.app/Contents"
+    mkdir -p "$helper/MacOS"
+    plist "$helper" "$name" app.tern.browser.helper "<key>LSUIElement</key><string>1</string>"
+    rm -f "$helper/MacOS/$name"
+    cp "target/$profile/tern_helper" "$helper/MacOS/$name"
+done
+
+# macOS refuses to start a bundle without a valid signature. "-" signs for this
+# computer only. Sharing the app needs a Developer ID and notarization.
+sign() { codesign --force --sign - "$@" 2>&1 | grep -v 'replacing existing signature' || true; }
+codesign --verify "$contents/Frameworks/$framework" 2>/dev/null || sign --deep "$contents/Frameworks/$framework"
+for helper in "$contents/Frameworks/"*.app; do sign "$helper"; done
+sign "$app"
+codesign --verify --strict "$app"
+
+[ -z "$run" ] || exec "$contents/MacOS/Tern"
