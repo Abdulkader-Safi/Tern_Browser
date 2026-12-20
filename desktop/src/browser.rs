@@ -42,8 +42,7 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 const READ_PROGRESS: i32 = 1;
-const PRESS_TARGET: i32 = 5;
-const PRESS_NUMBERS: i32 = 6;
+const TARGET: i32 = 5;
 const PRESS_POPUP: i32 = 7;
 /// The biggest popup an extension can have. The same as in Chrome.
 const POPUP_SIZE: (f32, f32) = (800.0, 600.0);
@@ -79,6 +78,8 @@ struct Tab {
     shown: bool,
     /// The page at `url` is the one on screen, not one that is still on its way.
     opened: bool,
+    /// What DevTools calls it, for extensions. Empty while we wait for the answer.
+    target: Option<String>,
 }
 
 struct SpaceTabs {
@@ -97,8 +98,6 @@ struct SpaceTabs {
 /// Where a press on an extension's button is. The same browser goes through all of these.
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
-    /// On the page of our bridge, to learn the numbers of the tabs.
-    Bridge,
     /// On a page of the extension, to learn what its button does.
     Extension,
     /// Showing the popup.
@@ -112,8 +111,7 @@ struct Press {
     id: String,
     step: Step,
     tab: Tab,
-    /// What DevTools calls the tab on screen. Empty if it is not a web page, `None` until known.
-    target: Option<String>,
+    /// See `extensions::numbers`.
     numbers: Vec<i64>,
     worker: String,
     no_popup: bool,
@@ -469,6 +467,7 @@ impl State {
             eager: false,
             shown: false,
             opened: false,
+            target: None,
         }
     }
 
@@ -737,21 +736,12 @@ impl State {
     /// Opens what an extension wants to happen when its button is pressed. `advance_press` goes on.
     fn press_extension(&mut self, id: &str, window: cef::sys::cef_window_handle_t) {
         self.end_press();
-        let page = self.panes[0];
-        let page = if self.focused != 0 && self.panes.contains(&self.focused) { self.focused } else { page };
-        let mut target = Some(String::new());
-        if let Some(browser) = self.tab(page).filter(|t| shield::is_web(&t.url)).and_then(|t| t.browser.clone()) {
-            target = None;
-            // The first one makes sure the answer to the second arrives.
-            engine::evaluate(page, &browser, 0, "0");
-            engine::tell(&browser, None, PRESS_TARGET, "Target.getTargetInfo", serde_json::json!({}));
-        }
         let Some(mut context) = self.source().context.clone() else { return };
         let folder = self.source().folder;
-        let url = format!("chrome-extension://{}/manifest.json", extensions::BRIDGE);
+        let url = format!("chrome-extension://{id}/manifest.json");
         let tab = Tab { zoom: 1.0, creating: true, view: View::new(POPUP_SIZE, 1.0), ..self.new_tab(PageKind::Web, &url, "") };
         engine::create_browser(tab.id, folder, &url, tab.view.clone(), &mut context, window);
-        self.press = Some(Press { id: id.into(), step: Step::Bridge, tab, target, numbers: Vec::new(), worker: String::new(), no_popup: false });
+        self.press = Some(Press { id: id.into(), step: Step::Extension, tab, numbers: extensions::numbers(folder), worker: String::new(), no_popup: false });
     }
 
     fn end_press(&mut self) {
@@ -767,19 +757,13 @@ impl State {
         let Some(press) = &mut self.press else { return };
         let Some(browser) = press.tab.browser.clone().filter(|_| !press.tab.loading && press.tab.opened) else { return };
         let (tab, home) = (press.tab.id, format!("chrome-extension://{}/", press.id));
-        let go = |url: &str| if let Some(frame) = browser.main_frame() { frame.load_url(Some(&url.into())) };
         match press.step {
-            Step::Bridge if let Some(target) = &press.target => {
-                if press.numbers.is_empty() {
-                    return engine::evaluate(tab, &browser, PRESS_NUMBERS, &extensions::tab_numbers(target));
-                }
-                let source = extensions::tabs_script(&press.numbers);
-                engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
-                engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source + ";" + &extensions::size_script()}));
-                (press.step, press.tab.loading) = (Step::Extension, true);
-                go(&format!("{home}manifest.json"));
-            }
             Step::Extension if press.tab.url.starts_with(&home) => {
+                // This makes sure we hear about the worker.
+                engine::evaluate(tab, &browser, 0, "0");
+                let source = extensions::tabs_script(&press.numbers) + ";" + &extensions::popup_script();
+                engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
+                engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source}));
                 // The background part sleeps most of the time.
                 engine::tell(&browser, None, 0, "ServiceWorker.enable", serde_json::json!({}));
                 engine::tell(&browser, None, 0, "ServiceWorker.startWorker", serde_json::json!({"scopeURL": home}));
@@ -795,6 +779,33 @@ impl State {
                 engine::tell(&browser, Some(&press.worker), 0, "Runtime.evaluate", params);
             }
             _ => {}
+        }
+    }
+
+    /// Tells the extensions of every Space about its tabs. `current` is the one on screen.
+    fn tell_extensions(&mut self, current: TabId) {
+        for source in 0..self.spaces.len() {
+            if self.spaces[source].extensions.is_none() {
+                continue;
+            }
+            let active = if self.context_for(self.space) == source { current } else { self.spaces[source].active };
+            let (mut target, mut all) = (String::new(), String::new());
+            for space in (0..self.spaces.len()).filter(|i| self.context_for(*i) == source).collect::<Vec<_>>() {
+                for tab in self.spaces[space].tabs.iter_mut().filter(|t| shield::is_web(&t.url)) {
+                    let Some(browser) = &tab.browser else { continue };
+                    let name = tab.target.get_or_insert_with(|| {
+                        // The first one makes sure the answer to the second arrives.
+                        engine::evaluate(tab.id, browser, 0, "0");
+                        engine::tell(browser, None, TARGET, "Target.getTargetInfo", serde_json::json!({}));
+                        String::new()
+                    });
+                    if tab.id == active {
+                        target = name.clone();
+                    }
+                    all += &format!("{name} {} {} {}\n", tab.url, tab.title, tab.loading);
+                }
+            }
+            extensions::tabs_changed(self.spaces[source].folder, &target, format!("{target}\n{all}"));
         }
     }
 
@@ -1278,6 +1289,7 @@ impl App {
         ui.set_archived(s.store.archive.iter().filter(|p| p.time >= today).count() as i32);
 
         let current = panes[if ui.get_focused_pane() == 1 { 1 } else { 0 }];
+        s.tell_extensions(current);
         let [trackers, ads, fingerprint, banners] = s.tab(current).map_or([0; 4], |t| t.blocked);
         ui.set_counts(ShieldCounts { trackers, ads, fingerprint, banners });
         window.set_block_ads(s.on("block-ads"));
@@ -2458,6 +2470,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                     tab.creating = false;
                     tab.shown = true;
                     tab.browser = Some(browser);
+                    tab.target = None;
                 }
                 // The tab was closed while its page was starting.
                 None => engine::with_host(&browser, |host| host.close_browser(1)),
@@ -2683,19 +2696,9 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 (tab.last_used, tab.asked) = (now(), false);
             }
         }
-        Event::Evaluated { id: PRESS_TARGET, value, .. } => {
-            if let Some(press) = &mut s.press {
-                press.target = Some(value.as_str().unwrap_or_default().into());
-                s.advance_press();
-            }
-        }
-        Event::Evaluated { tab, id: PRESS_NUMBERS, value } => {
-            if let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab && p.numbers.is_empty()) {
-                press.numbers = value.as_array().map(|all| all.iter().filter_map(|n| n.as_i64()).collect()).unwrap_or_default();
-                if press.numbers.is_empty() {
-                    press.numbers.push(0);
-                }
-                s.advance_press();
+        Event::Evaluated { tab, id: TARGET, value } => {
+            if let Some(tab) = s.tab(tab) {
+                tab.target = value.as_str().map(Into::into);
             }
         }
         Event::Evaluated { tab, id: PRESS_POPUP, value } => {
@@ -2735,6 +2738,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             ui.set_extension_height(height);
         }
         Event::HelperOpened => s.live += 1,
+        Event::Helper(folder, message) => extensions::heard(folder, &message),
         Event::Extensions(folder, list) => {
             let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) else { return };
             let before = space.extensions.replace(list);

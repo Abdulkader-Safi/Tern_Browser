@@ -10,6 +10,9 @@ use std::{cell::RefCell, os::raw::c_int, path::Path};
 /// Our own extension in `assets/bridge`. The number comes from the key in its manifest.
 pub const BRIDGE: &str = "ohpmpmepmgjmommeinepdhknihkjefie";
 
+/// Part of Chromium itself.
+const BUILT_IN: &str = "admccjkmockfdflocgggjfgdacdodkdf";
+
 #[derive(Clone)]
 pub struct Extension {
     pub id: String,
@@ -19,10 +22,20 @@ pub struct Extension {
     pub icon: Option<Pixels>,
 }
 
+#[derive(Default)]
 struct Helper {
     folder: usize,
     browser: Option<Browser>,
     window: Option<Window>,
+    listener: Option<Registration>,
+    /// What DevTools calls this Space.
+    context: String,
+    parts: Vec<Part>,
+    /// See `tab_numbers`.
+    numbers: Vec<i64>,
+    target: String,
+    /// What was last given to `tabs_changed`.
+    tabs: String,
 }
 
 thread_local!(static HELPERS: RefCell<Vec<Helper>> = const { RefCell::new(Vec::new()) });
@@ -31,6 +44,7 @@ thread_local!(static HELPERS: RefCell<Vec<Helper>> = const { RefCell::new(Vec::n
 pub fn write_bridge(profile: &Path) -> std::io::Result<std::path::PathBuf> {
     let folder = profile.join("bridge");
     std::fs::create_dir_all(&folder)?;
+    std::fs::write(folder.join("background.js"), include_str!("../assets/bridge/background.js"))?;
     std::fs::write(folder.join("manifest.json"), include_str!("../assets/bridge/manifest.json"))?;
     Ok(folder)
 }
@@ -45,7 +59,7 @@ pub fn watch(folder: usize, context: &mut RequestContext) {
     if HELPERS.with_borrow(|all| all.iter().any(|h| h.folder == folder)) {
         return;
     }
-    HELPERS.with_borrow_mut(|all| all.push(Helper { folder, browser: None, window: None }));
+    HELPERS.with_borrow_mut(|all| all.push(Helper { folder, ..Default::default() }));
     let (mut client, mut delegate) = (HelperClient::new(folder), HelperView::new());
     let view = browser_view_create(Some(&mut client), Some(&"chrome://extensions/".into()), Some(&Default::default()), None, Some(context), Some(&mut delegate));
     let Some(view) = view else { return };
@@ -102,52 +116,146 @@ pub fn remove(folder: usize, id: &str, over: sys::cef_window_handle_t) {
 
 /// Finds the numbers extensions know our tabs by. Runs in the bridge. The first one is the
 /// tab on screen, or 0. `target` is what DevTools calls that tab.
-pub fn tab_numbers(target: &str) -> String {
+fn tab_numbers(target: &str) -> String {
     format!(
-        "chrome.debugger.getTargets().then(all => [(all.find(t => t.id == {target:?}) || {{}}).tabId || 0,          ...all.filter(t => t.tabId && t.id != {target:?} && /^https?:/.test(t.url)).map(t => t.tabId)])"
+        "chrome.debugger.getTargets().then(all => [(all.find(t => t.id == {target:?}) || {{}}).tabId || 0, \
+         ...all.filter(t => t.tabId && t.id != {target:?} && /^https?:/.test(t.url)).map(t => t.tabId)])"
     )
 }
 
+/// The numbers of the tabs in this folder, the one on screen first.
+pub fn numbers(folder: usize) -> Vec<i64> {
+    HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(|h| h.numbers.clone())).filter(|n| !n.is_empty()).unwrap_or(vec![0])
+}
+
 /// Chromium finds our tabs by number, but leaves them out of every list, because they are
-/// in no window it knows. This puts them back.
-// ponytail: a list from the moment of the click, and only for what that click starts. Background
-// work that asks for tabs on its own still gets none. Keep a session on every worker if that matters.
+/// in no window it knows. This puts them back, and tells the extension what changed.
 pub fn tabs_script(numbers: &[i64]) -> String {
-    let active = numbers.first().copied().unwrap_or(0);
-    let ids = serde_json::json!(numbers.iter().filter(|n| **n != 0).collect::<Vec<_>>());
-    format!(
-        r#"(() => {{
-    const tabs = globalThis.chrome?.tabs;
-    if (!tabs) return;
-    const fits = (url, pattern) => {{
-        let at = 0;
-        return pattern == '<all_urls>' || pattern.split('*').every((part, i, all) => {{
-            const found = url.indexOf(part, at);
-            if (found < 0 || i == 0 && found > 0) return false;
-            at = found + part.length;
-            return i < all.length - 1 || url.endsWith(part);
-        }});
-    }};
-    const find = async (want = {{}}) => (await Promise.all({ids}.map(id => tabs.get(id).catch(() => null))))
-        .filter(Boolean)
-        .map((tab, index) => ({{...tab, index, active: tab.id == {active}, highlighted: tab.id == {active}, selected: tab.id == {active}}}))
-        .filter(tab => ['active', 'highlighted', 'status', 'audible', 'pinned'].every(k => want[k] === undefined || want[k] === tab[k]))
-        .filter(tab => !want.url || [want.url].flat().some(p => fits(tab.url || '', p)));
-    tabs.query = (want, done) => {{
-        const found = find(want);
-        if (done) found.then(done); else return found;
-    }};
-}})()"#
-    )
+    format!("{}({})", include_str!("../assets/tabs.js").trim_end().trim_end_matches(';'), serde_json::json!(numbers))
+}
+
+/// Call with everything extensions may notice about the tabs of this folder. `target` is what
+/// DevTools calls the one on screen.
+pub fn tabs_changed(folder: usize, target: &str, all: String) {
+    HELPERS.with_borrow_mut(|helpers| {
+        let Some(helper) = helpers.iter_mut().find(|h| h.folder == folder) else { return };
+        if helper.tabs != all {
+            (helper.tabs, helper.target) = (all, target.into());
+            helper.ask_numbers();
+        }
+    });
+}
+
+// ---- What extensions run ----
+
+// Numbers of the answers we wait for.
+const CONTEXT: i32 = 1;
+const NUMBERS: i32 = 2;
+
+/// A worker or a page of an extension. `session` is empty until DevTools is connected to it.
+struct Part {
+    target: String,
+    url: String,
+    session: String,
+}
+
+impl Helper {
+    fn tell(&self, session: Option<&str>, id: i32, method: &str, params: serde_json::Value) {
+        if let Some(browser) = &self.browser {
+            tell(browser, session, id, method, params);
+        }
+    }
+
+    fn ask_numbers(&self) {
+        if let Some(bridge) = self.parts.iter().find(|p| !p.session.is_empty() && p.url.contains(BRIDGE)) {
+            let params = serde_json::json!({"expression": tab_numbers(&self.target), "awaitPromise": true, "returnByValue": true});
+            self.tell(Some(&bridge.session), NUMBERS, "Runtime.evaluate", params);
+        }
+    }
+
+    fn tell_numbers(&self, part: &Part) {
+        if !part.session.is_empty() && !part.url.contains(BRIDGE) {
+            self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.numbers)}));
+        }
+    }
+
+    // ponytail: a worker never sleeps while DevTools is connected to it, which costs some memory.
+    // It has to be like this, or it would wake up without its tabs.
+    fn heard(&mut self, message: &serde_json::Value) {
+        let params = &message["params"];
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+        match message["method"].as_str() {
+            Some("Target.targetCreated" | "Target.targetInfoChanged") => {
+                let info = &params["targetInfo"];
+                let (target, url) = (text(&info["targetId"]), text(&info["url"]));
+                // It lists the parts of every Space.
+                let ours = !self.context.is_empty() && info["browserContextId"] == self.context.as_str() && matches!(info["type"].as_str(), Some("service_worker" | "page"));
+                if ours && url.starts_with("chrome-extension://") && !url.contains(BUILT_IN) && !self.parts.iter().any(|p| p.target == target) {
+                    self.tell(None, 0, "Target.attachToTarget", serde_json::json!({"targetId": target, "flatten": true}));
+                    self.parts.push(Part { target, url, session: String::new() });
+                }
+            }
+            Some("Target.attachedToTarget") => {
+                let Some(at) = self.parts.iter().position(|p| params["targetInfo"]["targetId"] == p.target.as_str()) else { return };
+                self.parts[at].session = text(&params["sessionId"]);
+                self.tell_numbers(&self.parts[at]);
+                if self.parts[at].url.contains(BRIDGE) {
+                    self.ask_numbers();
+                }
+            }
+            // Before this a worker has nothing to put the tabs in.
+            Some("Inspector.workerScriptLoaded") => self.parts.iter().filter(|p| message["sessionId"] == p.session.as_str()).for_each(|p| if p.url.contains(BRIDGE) { self.ask_numbers() } else { self.tell_numbers(p) }),
+            Some("Target.detachedFromTarget") => self.parts.retain(|p| params["sessionId"] != p.session.as_str()),
+            Some("Target.targetDestroyed") => self.parts.retain(|p| params["targetId"] != p.target.as_str()),
+            Some(_) => {}
+            None => match message["id"].as_i64().unwrap_or(0) as i32 % 10 {
+                CONTEXT => {
+                    self.context = text(&message["result"]["targetInfo"]["browserContextId"]);
+                    self.tell(None, 0, "Target.setDiscoverTargets", serde_json::json!({"discover": true}));
+                }
+                NUMBERS => {
+                    let Some(all) = message["result"]["result"]["value"].as_array() else { return };
+                    self.numbers = all.iter().filter_map(|n| n.as_i64()).collect();
+                    self.parts.iter().for_each(|p| self.tell_numbers(p));
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
+/// Takes what DevTools sent to the hidden window of this folder.
+pub fn heard(folder: usize, message: &serde_json::Value) {
+    HELPERS.with_borrow_mut(|all| all.iter_mut().filter(|h| h.folder == folder).for_each(|h| h.heard(message)));
+}
+
+wrap_dev_tools_message_observer! {
+    struct Listener {
+        folder: usize,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> c_int {
+            if let Some(message) = message.and_then(|m| serde_json::from_slice(m).ok()) {
+                send(Event::Helper(self.folder, message));
+            }
+            1
+        }
+    }
 }
 
 /// What a popup prints to its console when its size changes. Only `DisplayEvents` sees it.
 pub const SIZE: &str = "tern:size ";
 
 /// A popup is as big as its content. Chromium measures that only for windows of its own.
-pub fn size_script() -> String {
+/// It also says it has no popups, and some use that to find out if they are one.
+pub fn popup_script() -> String {
     format!(
-        r#"addEventListener('DOMContentLoaded', () => {{
+        r#"if (globalThis.chrome?.extension?.getViews) {{
+    const views = chrome.extension.getViews;
+    chrome.extension.getViews = want => want?.type == 'popup' ? [window] : views(want);
+}}
+addEventListener('DOMContentLoaded', () => {{
     const style = document.createElement('style');
     style.textContent = ':where(html) {{ width: max-content; max-width: 800px; }}';
     document.head.prepend(style);
@@ -247,7 +355,7 @@ wrap_client! {
 
     impl Client {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(HelperLife::new(self.folder)) }
-        fn load_handler(&self) -> Option<LoadHandler> { Some(HelperLoad::new()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(HelperLoad::new(self.folder)) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(HelperDisplay::new(self.folder)) }
     }
 }
@@ -272,12 +380,18 @@ wrap_life_span_handler! {
 }
 
 wrap_load_handler! {
-    struct HelperLoad;
+    struct HelperLoad {
+        folder: usize,
+    }
 
     impl LoadHandler {
-        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: c_int) {
+        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: c_int) {
             if let Some(frame) = frame.filter(|f| f.is_main() == 1) {
                 frame.execute_java_script(Some(&list_script().as_str().into()), None, 0);
+                let Some((browser, host)) = browser.and_then(|b| Some((b.clone(), b.host()?))) else { return };
+                let listener = host.add_dev_tools_message_observer(Some(&mut Listener::new(self.folder)));
+                HELPERS.with_borrow_mut(|all| all.iter_mut().filter(|h| h.folder == self.folder).for_each(|h| h.listener = listener.clone()));
+                tell(&browser, None, CONTEXT, "Target.getTargetInfo", serde_json::json!({}));
             }
         }
     }

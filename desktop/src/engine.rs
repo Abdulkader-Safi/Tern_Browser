@@ -71,6 +71,8 @@ pub enum Event {
     ExtensionTab(usize, String),
     /// A browser that is not a tab. `Closed` comes for it too, with tab 0.
     HelperOpened,
+    /// DevTools told something to the hidden window for this folder.
+    Helper(usize, serde_json::Value),
 }
 
 /// What was under the pointer on a right click. Empty text means there was none.

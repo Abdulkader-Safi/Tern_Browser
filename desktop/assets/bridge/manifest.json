@@ -3,6 +3,9 @@
   "name": "Tern",
   "version": "1.0",
   "description": "Tells Tern which tab has which number, so extensions can be told about its tabs.",
+  "background": {
+    "service_worker": "background.js"
+  },
   "permissions": [
     "debugger"
   ],
