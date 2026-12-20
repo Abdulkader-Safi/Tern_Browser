@@ -62,7 +62,7 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
         "print" => {
             let tab = ui.get_current();
             let titles: Vec<_> = ui.get_tabs().iter().map(|t| t.title.to_string()).collect();
-            println!("{rest}: title={:?} url={:?} blocked={} loading={} error={:?} tabs={titles:?} split={}", tab.title, tab.url, tab.blocked, tab.loading, tab.error, ui.get_split());
+            println!("{rest}: title={:?} url={:?} blocked={} loading={} error={:?} insecure={} tabs={titles:?} split={}", tab.title, tab.url, tab.blocked, tab.loading, tab.error, tab.insecure, ui.get_split());
             println!("{rest}: sidebar={:?} {} downloads={:?}", ui.get_sidebar(), ui.get_sidebar_width(), ui.get_downloads().iter().map(|d| (d.name, d.status)).collect::<Vec<_>>());
         }
         "size" => window.window().set_size(slint::LogicalSize::new(numbers[0], numbers[1])),

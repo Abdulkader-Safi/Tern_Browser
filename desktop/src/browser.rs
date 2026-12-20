@@ -53,7 +53,10 @@ struct Tab {
     back: bool,
     forward: bool,
     error: String,
+    /// The error page offers to open the site without encryption.
     insecure: bool,
+    /// The last address that was plain http until Tern asked for https instead.
+    upgraded: String,
     /// Trackers, ads, fingerprint scripts, banners.
     blocked: [i32; 4],
     last_used: u64,
@@ -183,6 +186,8 @@ pub struct State {
     history_rows: Vec<String>,
     click: (f32, f32, u64, i32),
     insecure_hosts: HashSet<String>,
+    /// The last address typed without "https://", which Tern put in front itself.
+    guessed: String,
     /// A dangerous button that was pressed once and waits for a second press.
     armed: String,
     wipe_on_exit: bool,
@@ -369,6 +374,7 @@ impl State {
             forward: false,
             error: String::new(),
             insecure: false,
+            upgraded: String::new(),
             blocked: [0; 4],
             last_used: now(),
             zoom,
@@ -703,6 +709,7 @@ impl App {
             history_rows: Vec::new(),
             click: (0.0, 0.0, 0, 0),
             insecure_hosts: HashSet::new(),
+            guessed: String::new(),
             armed: String::new(),
             wipe_on_exit: false,
             started: std::time::Instant::now(),
@@ -1299,6 +1306,9 @@ impl App {
                 let id = s.add(tab, next);
                 s.select(id);
             } else {
+                if let Some(tab) = s.tab(current) {
+                    tab.upgraded.clear();
+                }
                 s.load(current, url);
             }
         });
@@ -1972,7 +1982,14 @@ impl App {
         let Some(action) = self.with(|_, s| s.actions.get(index as usize).cloned()) else { return };
         self.window.unwrap().global::<Ui>().set_overlay(Overlay::None);
         match action {
-            Action::Open(url) => self.navigate(&url, new_tab),
+            Action::Open(url) => {
+                self.with(|w, s| {
+                    let typed = w.global::<Ui>().get_query();
+                    let guessed = !typed.contains("://") && search::as_address(&typed).as_ref() == Some(&url);
+                    s.guessed = if guessed { url.clone() } else { String::new() };
+                });
+                self.navigate(&url, new_tab);
+            }
             Action::Restore(url) => {
                 self.with(|_, s| s.store.archive.retain(|p| p.url != url));
                 self.navigate(&url, true);
@@ -2120,11 +2137,14 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         }
         Event::Failed { tab: id, reason, url } => {
             let https_only = s.on("https-only");
+            let guessed = s.guessed == url;
             let Some(tab) = s.tab(id) else { return };
             let host = shield::host_of(&url);
             // The encrypted address sends people back to the plain one, so upgrading never ends.
             let downgraded = reason == "NOT_ENCRYPTED" || (https_only && reason == "ERR_TOO_MANY_REDIRECTS");
-            tab.insecure = downgraded || (https_only && url.starts_with("https://") && (reason.contains("SSL") || reason.contains("CERT") || reason.contains("CONNECTION")));
+            // Only when nobody asked for https. A bad certificate means someone may be listening,
+            // and going on without encryption would hand them the page.
+            tab.insecure = downgraded || (https_only && (guessed || tab.upgraded == url) && !reason.contains("CERT") && (reason.contains("SSL") || reason.contains("CONNECTION")));
             tab.error = match reason.as_str() {
                 _ if downgraded => format!("{host} is not offering an encrypted page here. Anyone on your network could read or change this page."),
                 "ERR_NAME_NOT_RESOLVED" => format!("There is no site called {host}. Check the address for typos."),
@@ -2142,6 +2162,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             // would show up under the new address while "Try again" loads.
             if reason == "NOT_ENCRYPTED" && let Some(frame) = tab.browser.as_ref().and_then(|b| b.main_frame()) {
                 frame.load_url(Some(&"about:blank".into()));
+            }
+        }
+        Event::Upgraded(id, url) => {
+            if let Some(tab) = s.tab(id) {
+                tab.upgraded = url;
             }
         }
         Event::Open { from, url, background } => {

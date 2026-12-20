@@ -43,6 +43,8 @@ pub enum Event {
     /// `None` if the page has matches but none is selected yet.
     Found(TabId, Option<i32>),
     Failed { tab: TabId, reason: String, url: String },
+    /// Tern changed the address from http to this one.
+    Upgraded(TabId, String),
     Cursor(i32),
     /// The page had no use for Command B (Ctrl B).
     UnusedKey(TabId),
@@ -729,6 +731,9 @@ wrap_resource_request_handler! {
                 }
                 if method == "GET" && let Some(better) = shield::clean(&url) {
                     request.set_url(Some(&better.as_str().into()));
+                    if url.starts_with("http:") && better.starts_with("https:") {
+                        send(Event::Upgraded(self.tab, better));
+                    }
                 }
                 set_page(self.tab, &url);
             } else if let Some(kind) = shield::check(&page_of(self.tab), &url, resource_name(request.resource_type()), &method) {
