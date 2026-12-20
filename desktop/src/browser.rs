@@ -769,9 +769,7 @@ impl App {
         }
         if s.fullscreen != 0 && !panes.contains(&s.fullscreen) {
             let left = std::mem::take(&mut s.fullscreen);
-            if let Some(browser) = s.tab(left).and_then(|t| t.browser.clone()) {
-                engine::with_host(&browser, |host| host.exit_fullscreen(1));
-            }
+            leave_fullscreen(s, left);
             ui.set_fullscreen(false);
             window.window().set_fullscreen(false);
         }
@@ -882,7 +880,11 @@ impl App {
             }
         }));
 
-        on!(on_resized, |app, pane, width, height| app.change(|_, s| s.sizes[pane as usize] = (width, height)));
+        on!(on_resized, |app, pane, width, height| app.change(|_, s| {
+            s.sizes[pane as usize] = (width, height);
+            // The question moved, so the next click may not be meant for it.
+            s.asked = std::time::Instant::now();
+        }));
         on!(on_focus_page, |app, focused| app.change(|_, s| s.page_focused = focused));
         on!(on_pointer, |app, pane, event, x, y| app.pointer(pane, event, x, y));
         on!(on_pointer_left, |app, pane| app.with_pane(pane, |host| host.send_mouse_move_event(Some(&input::mouse(-1.0, -1.0, &Default::default(), false)), 1)));
@@ -1403,7 +1405,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::Url(id, url) => {
             let Some(tab) = s.tab(id) else { return };
             // Chromium shows its own error page after a failure. Keep ours.
-            if url.starts_with("chrome-error:") || !tab.error.is_empty() && url == tab.url {
+            if url.starts_with("chrome-error:") || !tab.error.is_empty() && (url == tab.url || url == "about:blank") {
                 return;
             }
             let moved = shield::host_of(&url) != shield::host_of(&tab.url);
@@ -1462,6 +1464,11 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             tab.url = url;
             tab.title = host;
             tab.loading = false;
+            // Tern stopped this one itself, so the page before is still alive. Without this it
+            // would show up under the new address while "Try again" loads.
+            if reason == "NOT_ENCRYPTED" && let Some(frame) = tab.browser.as_ref().and_then(|b| b.main_frame()) {
+                frame.load_url(Some(&"about:blank".into()));
+            }
         }
         Event::Open { from, url, background } => {
             let next = s.option("new-tab-position") == 0;
@@ -1543,9 +1550,8 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             } else {
                 s.questions.push(Pending { request, tab, site: shield::host_of(&origin), wants: what.join(" and ") });
                 // A full screen page could draw its own version of the question.
-                let full = s.fullscreen == tab;
-                if let Some(browser) = s.tab(tab).filter(|_| full).and_then(|t| t.browser.clone()) {
-                    engine::with_host(&browser, |host| host.exit_fullscreen(1));
+                if s.fullscreen == tab {
+                    leave_fullscreen(s, tab);
                 }
             }
         }
@@ -1562,9 +1568,18 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 s.fullscreen = if on { tab } else { 0 };
                 ui.set_fullscreen(on);
                 w.window().set_fullscreen(on);
+                if on && s.questions.iter().any(|q| q.tab == tab) {
+                    leave_fullscreen(s, tab);
+                }
             }
         }
         Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
+    }
+}
+
+fn leave_fullscreen(s: &mut State, tab: TabId) {
+    if let Some(browser) = s.tab(tab).and_then(|t| t.browser.as_ref()) {
+        engine::with_host(browser, |host| host.exit_fullscreen(1));
     }
 }
 
