@@ -1,4 +1,8 @@
-# Tern
+<p align="center">
+  <img src="desktop/assets/app-icon.svg" alt="The Tern logo: an orange bird with its wings spread" width="160">
+</p>
+
+<h1 align="center">Tern</h1>
 
 Yet another browser. We know.
 
@@ -6,7 +10,10 @@ You already have four installed and use one of them to download the others. Tern
 
 It's named after the Arctic tern, a bird that flies about 70,000 km a year. Your tabs will travel less than that.
 
-![Tern with a Wikipedia article open and tabs in a sidebar](docs/screenshots/window.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/window-dark.webp">
+  <img src="docs/screenshots/window-light.webp" alt="Tern with the Wikipedia article on the Arctic tern open and tabs in a sidebar">
+</picture>
 
 ## What it does
 
@@ -14,13 +21,19 @@ It's named after the Arctic tern, a bird that flies about 70,000 km a year. Your
 
 Shield uses the EasyList, EasyPrivacy and EasyList Cookie lists, and refreshes them every four days. It also removes tracking codes like `utm_source` and `fbclid` from links and moves you to HTTPS. If a site breaks, pause Shield for that site in one click and carry on with your life.
 
-![The Shield panel, with one tracker blocked and its switches](docs/screenshots/shield.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/shield-dark.webp">
+  <img src="docs/screenshots/shield-light.webp" alt="The Shield panel on a dictionary page, with 9 trackers and 10 ads blocked">
+</picture>
 
 ### One bar for everything
 
 Press Cmd K (Ctrl K on Windows and Linux) and type. It searches the web, open tabs, history, bookmarks, settings and commands. It does sums too, so you can stop opening a new tab to work out 1249 / 12.
 
-![The command bar with results for "tern"](docs/screenshots/command.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/command-dark.webp">
+  <img src="docs/screenshots/command-light.webp" alt="The command bar with results for tern">
+</picture>
 
 ### Tabs down the side
 
@@ -42,15 +55,38 @@ History is sorted by day, and a second list shows the sites you open most. The c
 
 Two pages side by side in one window. Good for comparing things, or for working next to the video you said you weren't watching.
 
-![Wikipedia and the Rust website side by side](docs/screenshots/split.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/split-dark.webp">
+  <img src="docs/screenshots/split-light.webp" alt="Wikipedia and the Rust website side by side">
+</picture>
 
 ### A start page that remembers
 
 Long articles you left halfway are listed with how far you got. It can't make you finish them.
 
-![The start page with two half-read articles](docs/screenshots/start.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/start-dark.webp">
+  <img src="docs/screenshots/start-light.webp" alt="The start page with pinned sites and two half-read articles">
+</picture>
 
-There are also light and dark themes, find in page, downloads, page zoom, import from Chrome, Edge, Brave, Vivaldi and Dia, and 17 pages of settings for people who open settings first.
+### Light and dark
+
+Tern follows your system, or you pick one and it stays that way.
+
+| Light | Dark |
+| --- | --- |
+| ![Tern in the light theme](docs/screenshots/window-light.webp) | ![Tern in the dark theme](docs/screenshots/window-dark.webp) |
+
+### Settings
+
+Edit or remove your pinned sites, import from another browser, and choose which extensions each Space shows.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.webp">
+  <img src="docs/screenshots/settings-light.webp" alt="The General page of settings, with a list of pinned sites">
+</picture>
+
+There is also find in page, downloads, page zoom, import from Chrome, Edge, Brave, Vivaldi and Dia, and 17 pages of settings for people who open settings first.
 
 ## How private is it?
 
