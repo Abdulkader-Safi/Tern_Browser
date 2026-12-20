@@ -28,6 +28,23 @@ export struct Tab {
 export struct PageMenu { open: bool, x: length, y: length, items: [string] }
 export struct Question { open: bool, id: int, site: string, wants: string }
 
+// A question with up to three things to fill in. `ok` is the name of the button.
+export struct Dialog {
+    open: bool,
+    title: string,
+    text: string,
+    has-name: bool,
+    name: string,
+    has-url: bool,
+    url: string,
+    has-color: bool,
+    color: int,
+    ok: string,
+    danger: bool,
+    remove: string,
+    error: string,
+}
+
 export struct Space { name: string, tint: color }
 export struct Site { name: string, url: string, letter: string, tint: color, picture: image }
 export struct Reading { title: string, host: string, url: string, progress: float }
@@ -88,6 +105,8 @@ export global Browser {
 
     in-out property <Overlay> overlay;
     in-out property <PageMenu> page-menu;
+    in-out property <Dialog> dialog;
+    in-out property <[color]> space-colors;
     in-out property <Question> question;
     // A page asked to fill the screen, so hide everything else.
     in-out property <bool> fullscreen;
@@ -129,6 +148,13 @@ export global Browser {
     callback close-tab(index: int);
     callback select-space(index: int);
     callback open-url(url: string);
+    // Keeps the current tab in front.
+    callback open-behind(url: string);
+    callback move-tab(from: int, to: int);
+    // Right click on a "tab", "pin", "space", "hit", "star" or "tabs", the empty part of the list.
+    callback menu(what: string, index: int, x: length, y: length);
+    callback finish-dialog(name: string, url: string, color: int);
+    callback remove-dialog();
     callback open-settings(slug: string);
     callback back();
     callback forward();
@@ -161,6 +187,9 @@ export global Browser {
     callback key(event: KeyEvent, pressed: bool) -> bool;
     callback focus-page(focused: bool);
 
+    public function open(url: string, behind: bool) {
+        if (behind) { open-behind(url); } else { open-url(url); }
+    }
     public function toggle-overlay(target: Overlay) {
         overlay = overlay == target ? Overlay.none : target;
     }

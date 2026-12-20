@@ -28,7 +28,11 @@ Page titles are wide and screens are wider, so tabs go in a sidebar. Drag it to 
 
 ### Spaces
 
-Split your browsing into Personal, Work and Study. Each Space has its own tabs, cookies and logins, so you can be signed in to two accounts on the same site.
+Other browsers call these profiles. You start with Personal, Work and Study, and you can rename them, recolor them, delete them or add your own. Each Space has its own tabs, cookies and logins, so you can be signed in to two accounts on the same site.
+
+### The usual things, where you'd expect them
+
+Right-click anything: links, images, tabs, pinned sites, bookmarks, Spaces. Cmd-click or middle-click opens a link behind the page you're on. Drag tabs to reorder them. Pin the sites you like and throw out the ones we picked. Shortcuts are the ones your fingers already know, and Settings lists them all.
 
 ### Split view
 
@@ -48,7 +52,7 @@ There are also light and dark themes, find in page, downloads, page zoom, bookma
 
 History, bookmarks, tabs and settings stay in a profile folder on your computer. Tern has no server, no analytics and no sync, so it has nowhere to send them.
 
-Tern itself goes online for two things. It downloads the block lists, and it gets the icons of the seven sites pinned on the start page, once, from the companies that run them. Everything else is the pages you open and the search engine you pick. The engine is Chromium, and we haven't yet checked every request Chromium makes on its own.
+Tern itself goes online for two things. It downloads the block lists, and it gets the icons of your pinned sites, once each, from the companies that run them. That includes the seven sites pinned when you first start it. Everything else is the pages you open and the search engine you pick. The engine is Chromium, and we haven't yet checked every request Chromium makes on its own.
 
 ## Is it ready?
 
@@ -60,7 +64,6 @@ What's missing or rough today:
 - Sync, the assistant, reader view and private windows aren't built. Their settings say "Not available yet".
 - Some cookie banners still show up, and some video ads get through.
 - Typing that needs an input method, such as Japanese or Chinese, doesn't work in web pages.
-- Sign-in windows that need to talk back to the page that opened them can fail.
 - It only runs on a Mac. Windows is switched off until Chromium's sandbox works there, and the Linux code has never been built. The iPhone and Android apps haven't been started.
 
 Keep your other browser for now. It'll be pleased to have you back.

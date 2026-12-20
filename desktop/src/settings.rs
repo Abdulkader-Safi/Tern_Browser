@@ -1,14 +1,15 @@
 //! Reads and writes the options shown on the settings pages.
 
 use crate::{AppWindow, SettingPage, Settings};
-use slint::{ComponentHandle, Model};
+use crate::{RowKind, SettingRow};
+use slint::{Color, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::BTreeMap;
 
 /// Options that do something today. Every other one is shown as "Not available yet".
 const WORKING: &[&str] = &[
     "startup", "start-pinned", "start-continue", "start-devices", "start-report", "import",
     "theme", "accent", "tab-layout", "sidebar-side", "compact", "full-address", "zoom", "font-size",
-    "archive-after", "keep-media", "new-tab-position", "after-close", "space-0", "space-1", "space-2", "space-cookies",
+    "archive-after", "keep-media", "new-tab-position", "after-close", "space-cookies",
     "search-engine", "result-tabs", "result-history", "result-bookmarks", "result-actions", "result-calculator",
     "shield-level", "block-ads", "block-fingerprint", "block-banners", "strip-tracking", "third-party-cookies",
     "clear-on-quit", "clear-data", "https-only", "secure-dns", "gpc",
@@ -41,6 +42,24 @@ pub fn prepare(window: &AppWindow) -> BTreeMap<String, i32> {
         row.planned
     });
     defaults
+}
+
+/// Lists the Spaces above the options that were already in their section.
+pub fn show_spaces(window: &AppWindow, spaces: Vec<(String, Color)>) {
+    for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "tabs-spaces") {
+        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "SPACES") {
+            let row = |key: String, title: &str, value: &str, kind| SettingRow { kind, key: key.into(), title: title.into(), value: value.into(), ..Default::default() };
+            let mut rows: Vec<_> = spaces
+                .iter()
+                .enumerate()
+                .map(|(i, (name, tint))| SettingRow { swatch: *tint, ..row(format!("space-{i}"), name, "Edit", RowKind::Ghost) })
+                .collect();
+            rows.push(SettingRow { desc: "A Space has its own tabs, and its own cookies and logins.".into(), ..row("new-space".into(), "Add a Space", "Add", RowKind::Secondary) });
+            rows.extend(section.rows.iter().filter(|r| r.key == "space-cookies"));
+            section.rows = ModelRc::new(VecModel::from(rows));
+            page.sections.set_row_data(i, section);
+        }
+    }
 }
 
 /// Shows `index` as the chosen value of `key`.

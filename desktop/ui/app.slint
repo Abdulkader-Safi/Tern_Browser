@@ -6,7 +6,7 @@ import { Browser, Overlay, SidebarMode, PageKind } from "browser.slint";
 import { Sidebar } from "sidebar.slint";
 import { Toolbar, TabStrip } from "toolbar.slint";
 import { Pane } from "pages.slint";
-import { CommandBar, ShieldPanel, DownloadsPanel, MenuPanel, SpacesPanel, FindBar, Notice, PageMenuPanel, QuestionPanel } from "overlays.slint";
+import { CommandBar, ShieldPanel, DownloadsPanel, MenuPanel, SpacesPanel, FindBar, Notice, PageMenuPanel, QuestionPanel, DialogPanel } from "overlays.slint";
 import { Welcome, Choice } from "welcome.slint";
 
 export { Theme, Icons, Browser, KeyNames }
@@ -33,6 +33,7 @@ export component AppWindow inherits Window {
 
     // Keys go to the page, or here when no page is showing.
     public function focus-content() {
+        if (Browser.dialog.open) { return; }
         shortcuts.focus();
         focus-request += 1;
     }
@@ -40,10 +41,47 @@ export component AppWindow inherits Window {
     private property <Overlay> overlay: Browser.overlay;
     private property <bool> find-open: Browser.find-open;
     changed overlay => { if (overlay == Overlay.none) { focus-content(); } }
+    private property <bool> dialog-open: Browser.dialog.open;
+    changed dialog-open => { if (!dialog-open) { focus-content(); } }
     changed find-open => { if (!find-open) { focus-content(); } }
 
     forward-focus: shortcuts;
     shortcuts := FocusScope {
+        key-pressed(event) => {
+            if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Tab) {
+                Browser.command(event.modifiers.shift ? "previous-tab" : "next-tab");
+                return accept;
+            }
+            if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Backtab) { Browser.command("previous-tab"); return accept; }
+            if (event.text == Key.F5) { Browser.reload(); return accept; }
+            if (event.text == Key.F12) { Browser.command("dev-tools"); return accept; }
+            reject
+        }
+        KeyBinding { keys: @keys(Control + B); activated => { Browser.cycle-sidebar(); } }
+        KeyBinding { keys: @keys(Control + Shift? + "{"); activated => { Browser.command("previous-tab"); } }
+        KeyBinding { keys: @keys(Control + Shift? + "}"); activated => { Browser.command("next-tab"); } }
+        KeyBinding { keys: @keys(Control + Shift + "["); activated => { Browser.command("previous-tab"); } }
+        KeyBinding { keys: @keys(Control + Shift + "]"); activated => { Browser.command("next-tab"); } }
+        KeyBinding { keys: @keys(Control + Alt + LeftArrow); activated => { Browser.command("previous-tab"); } }
+        KeyBinding { keys: @keys(Control + Alt + RightArrow); activated => { Browser.command("next-tab"); } }
+        KeyBinding { keys: @keys(Control + Shift + R); activated => { Browser.command("hard-reload"); } }
+        KeyBinding { keys: @keys(Control + P); activated => { Browser.command("print"); } }
+        KeyBinding { keys: @keys(Control + Y); activated => { Browser.command("history"); } }
+        KeyBinding { keys: @keys(Control + Alt + B); activated => { Browser.command("bookmarks"); } }
+        KeyBinding { keys: @keys(Control + Alt + P); activated => { Browser.command("pin"); } }
+        KeyBinding { keys: @keys(Control + Alt + I); activated => { Browser.command("dev-tools"); } }
+        KeyBinding { keys: @keys(Control + U); activated => { Browser.command("view-source"); } }
+        KeyBinding { keys: @keys(Control + G); activated => { Browser.command("find-next"); } }
+        KeyBinding { keys: @keys(Control + Shift + G); activated => { Browser.command("find-previous"); } }
+        KeyBinding { keys: @keys(Control + M); activated => { Browser.command("minimize-window"); } }
+        KeyBinding { keys: @keys(Control + Shift + F); activated => { Browser.command("full-screen"); } }
+        KeyBinding { keys: @keys(Control + Meta + F); activated => { Browser.command("full-screen"); } }
+        KeyBinding { keys: @keys(Control + "4"); activated => { Browser.select-space(3); } }
+        KeyBinding { keys: @keys(Control + "5"); activated => { Browser.select-space(4); } }
+        KeyBinding { keys: @keys(Control + "6"); activated => { Browser.select-space(5); } }
+        KeyBinding { keys: @keys(Control + "7"); activated => { Browser.select-space(6); } }
+        KeyBinding { keys: @keys(Control + "8"); activated => { Browser.select-space(7); } }
+        KeyBinding { keys: @keys(Control + "9"); activated => { Browser.select-space(8); } }
         KeyBinding { keys: @keys(Control + K); activated => { Browser.open-command(""); } }
         KeyBinding { keys: @keys(Control + L); activated => { Browser.open-command(Browser.current.url); } }
         KeyBinding { keys: @keys(Control + T); activated => { Browser.new-tab(); } }
@@ -68,7 +106,7 @@ export component AppWindow inherits Window {
         KeyBinding { keys: @keys(Control + "2"); activated => { Browser.select-space(1); } }
         KeyBinding { keys: @keys(Control + "3"); activated => { Browser.select-space(2); } }
         KeyBinding { keys: @keys(Control + Alt + C); activated => { Browser.command("copy-address"); } }
-        KeyBinding { keys: @keys(Escape); activated => { Browser.overlay = Overlay.none; } }
+        KeyBinding { keys: @keys(Escape); activated => { if (Browser.page-menu.open) { Browser.choose-page-menu(-1); } else { Browser.overlay = Overlay.none; } } }
 
         VerticalLayout {
             if Browser.horizontal-tabs && !Browser.fullscreen: TabStrip { }
@@ -121,22 +159,31 @@ export component AppWindow inherits Window {
             upgrade-https: root.upgrade-https;
             permissions: root.permissions;
         }
-        if Browser.overlay == Overlay.downloads: DownloadsPanel { x: root.width - self.width - 40px; y: content.absolute-position.y + 54px; }
-        if Browser.overlay == Overlay.menu: MenuPanel { x: root.width - self.width - 12px; y: content.absolute-position.y + 48px; }
-        if Browser.overlay == Overlay.spaces: SpacesPanel {
-            x: Browser.horizontal-tabs ? (Browser.window-buttons ? 80px : 12px) : Browser.sidebar-right ? root.width - self.width - 12px : 12px;
-            y: Browser.horizontal-tabs ? 42px : 176px;
+        if Browser.overlay == Overlay.downloads: DownloadsPanel {
+            // Above the button in the sidebar, beside it when minimized, and under the toolbar without a sidebar.
+            private property <bool> mini: Browser.sidebar == SidebarMode.mini;
+            x: !root.vertical ? root.width - self.width - 40px
+                : Browser.sidebar-right ? root.width - self.width - (mini ? 72px : 12px)
+                : mini ? 72px : Browser.sidebar-width - 66px;
+            y: !root.vertical ? content.absolute-position.y + 54px : root.height - self.height - (mini ? 12px : 46px);
         }
+        if Browser.overlay == Overlay.menu: MenuPanel { x: root.content-x + content.width - self.width - 12px; y: content.absolute-position.y + 48px; }
+        if Browser.overlay == Overlay.spaces: SpacesPanel {
+            private property <bool> mini: root.vertical && Browser.sidebar == SidebarMode.mini;
+            x: Browser.horizontal-tabs ? (Browser.window-buttons ? 80px : 12px) : Browser.sidebar-right ? root.width - self.width - (mini ? 72px : 12px) : mini ? 72px : 12px;
+            y: Browser.horizontal-tabs ? 42px : mini ? root.height - self.height - 12px : 176px;
+        }
+        if Browser.question.open: QuestionPanel { x: min(root.content-x + 111px, root.width - self.width - 12px); y: content.absolute-position.y + 50px; }
+        if Browser.overlay == Overlay.command: CommandBar { }
         if Browser.page-menu.open: TouchArea {
-            clicked => { Browser.choose-page-menu(-1); }
+            pointer-event(event) => { if (event.kind == PointerEventKind.down) { Browser.choose-page-menu(-1); } }
             scroll-event(event) => { accept }
         }
         if Browser.page-menu.open: PageMenuPanel {
             x: clamp(Browser.page-menu.x, 0px, root.width - self.width - 8px);
             y: max(0px, min(Browser.page-menu.y, root.height - self.height - 8px));
         }
-        if Browser.question.open: QuestionPanel { x: min(root.content-x + 111px, root.width - self.width - 12px); y: content.absolute-position.y + 50px; }
-        if Browser.overlay == Overlay.command: CommandBar { }
+        if Browser.dialog.open: DialogPanel { }
         if Browser.notice != "": Notice { x: (root.width - self.width) / 2; y: root.height - 72px; }
         if Browser.welcome: Welcome { browsers: root.browsers; }
     }

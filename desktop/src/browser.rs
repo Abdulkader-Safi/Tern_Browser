@@ -1,12 +1,12 @@
 //! Tabs, Spaces and everything the buttons do.
 
 use crate::{
-    AppWindow, Browser as Ui, Choice, Download, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
+    AppWindow, Browser as Ui, Choice, Dialog, Download, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
     SidebarMode, Site, Space, Tab as UiTab, Theme,
     engine::{self, DownloadState, Event, TabId, View, input},
     search, settings,
     shield::{self, Kind},
-    store::{self, Page, SavedDownload, SavedSpace, Store, now},
+    store::{self, Page, Pin, SavedDownload, SavedSpace, Store, now},
 };
 use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplDownloadItemCallback, ImplFrame, ImplRequestContext, MouseButtonType, RequestContext};
 use slint::{Color, ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, winit_030::WinitWindowAccessor};
@@ -20,9 +20,7 @@ use std::{
     time::Duration,
 };
 
-const SPACES: [(&str, u32); 3] = [("Personal", 0xff5a36), ("Work", 0x2563eb), ("Study", 0x12a150)];
-// ponytail: fixed list. Store it next to the bookmarks once pinned sites can be edited.
-/// Name, address, color of the letter shown until the icon arrives, and icon.
+/// The sites a new profile starts with: name, address, color and icon.
 const PINNED: [(&str, &str, u32, &str); 7] = [
     ("Mail", "https://mail.google.com/", 0xe5484d, "https://mail.google.com/favicon.ico"),
     ("Calendar", "https://calendar.google.com/", 0x2563eb, "https://ssl.gstatic.com/images/branding/product/2x/calendar_2020q4_48dp.png"),
@@ -33,6 +31,7 @@ const PINNED: [(&str, &str, u32, &str); 7] = [
     ("Weather", "https://www.yr.no/en", 0xf59e0b, "https://www.yr.no/assets/images/favicon-96x96.png"),
 ];
 const TILE_COLORS: [u32; 8] = [0xe5484d, 0x2563eb, 0x0e7c66, 0x7c3aed, 0xb45309, 0x0f766e, 0xbe185d, 0x4a4f5c];
+const SPACE_COLORS: [u32; 8] = [0xff5a36, 0x2563eb, 0x12a150, 0x8b5cf6, 0xf59e0b, 0xdb2777, 0x0f766e, 0x7c8291];
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -67,8 +66,13 @@ struct Tab {
     shown: bool,
 }
 
-#[derive(Default)]
 struct SpaceTabs {
+    name: String,
+    tint: u32,
+    /// Number of its cookie folder. The position in the list can change, this cannot.
+    folder: usize,
+    context: Option<RequestContext>,
+    ready: bool,
     tabs: Vec<Tab>,
     active: TabId,
 }
@@ -81,6 +85,48 @@ enum Action {
     Command(String),
     SettingsPage(String),
 }
+
+/// What a line in a right-click menu does.
+#[derive(Clone)]
+enum MenuAction {
+    Nothing,
+    /// One of Chromium's own commands.
+    Page(i32),
+    /// Something `App::command` knows.
+    Command(&'static str),
+    Open(String),
+    OpenBehind(String),
+    OpenInSplit(String),
+    OpenInSpace(usize, String),
+    Copy(String),
+    /// Download an address, with the cookies of the page in this tab.
+    Save(TabId, String),
+    Inspect(TabId, i32, i32),
+    Reload(TabId),
+    Duplicate(TabId),
+    Mute(TabId),
+    Close(Vec<TabId>),
+    MoveToSpace(TabId, usize),
+    Edit(Editing),
+    MovePin(usize, usize),
+    RemovePin(usize),
+    RemoveBookmark(String),
+    ForgetPage(String),
+}
+
+/// What the dialog is about.
+#[derive(Clone)]
+enum Editing {
+    NewPin { name: String, url: String },
+    Pin(usize),
+    NewBookmark,
+    Bookmark(String),
+    NewSpace,
+    Space(usize),
+    DeleteSpace(usize),
+}
+
+type MenuLine = (String, MenuAction);
 
 struct DownloadEntry {
     id: i32,
@@ -102,12 +148,11 @@ pub struct State {
     store: Store,
     dirty: bool,
     defaults: BTreeMap<String, i32>,
-    contexts: Vec<Option<RequestContext>>,
-    ready: [bool; SPACES.len()],
     spaces: Vec<SpaceTabs>,
     space: usize,
+    pins: Vec<Pin>,
+    editing: Option<Editing>,
     split: Option<TabId>,
-    next_id: TabId,
     /// Browsers Chromium still has, including ones that are closing.
     live: usize,
     /// Tab drawn in each pane, and the pane sizes.
@@ -127,7 +172,7 @@ pub struct State {
     asked: std::time::Instant,
     /// The tab that fills the screen, or 0.
     fullscreen: TabId,
-    menu: Vec<i32>,
+    menu: Vec<MenuAction>,
     click: (f32, f32, u64, i32),
     insecure_hosts: HashSet<String>,
     /// A dangerous button that was pressed once and waits for a second press.
@@ -153,16 +198,26 @@ fn tile(url: &str, title: &str) -> (SharedString, Color) {
     (letter.into(), color(TILE_COLORS[sum % TILE_COLORS.len()]))
 }
 
-/// Gets the icons of the pinned sites from the sites themselves, once, and keeps them in the profile.
-fn load_pinned_icons(profile: &Path) {
+fn standard_pins() -> Vec<Pin> {
+    PINNED.iter().map(|(name, url, tint, _)| Pin { name: (*name).into(), url: (*url).into(), tint: *tint }).collect()
+}
+
+/// Gets the icons of pinned sites from the sites themselves, once, and keeps them in the profile.
+fn load_pinned_icons(profile: &Path, pins: &[Pin]) {
     let dir = profile.join("icons");
+    let sources: Vec<_> = pins
+        .iter()
+        .map(|pin| {
+            let known = PINNED.iter().find(|(_, url, ..)| *url == pin.url).map(|(.., icon)| icon.to_string());
+            (shield::host_of(&pin.url), known.unwrap_or_else(|| format!("https://{}/favicon.ico", shield::host_of(&pin.url))))
+        })
+        .collect();
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let icons = PINNED.iter().filter_map(|(_, url, _, icon)| {
-            let host = shield::host_of(url);
+        let icons = sources.into_iter().filter_map(|(host, icon)| {
             let path = dir.join(&host);
             if !path.exists() {
-                shield::download(icon, path.clone());
+                shield::download(&icon, path.clone());
             }
             let rgba = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.into_rgba8();
             let mut pixels = engine::Pixels::clone_from_slice(&rgba, rgba.width(), rgba.height());
@@ -176,15 +231,35 @@ fn load_pinned_icons(profile: &Path) {
     });
 }
 
+/// Keeps the icon the site itself gave, which beats guessing its address.
+fn save_icon(profile: &Path, host: &str, icon: &Image) {
+    let Some(pixels) = icon.to_rgba8() else { return };
+    let dir = profile.join("icons");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = image::save_buffer_with_format(dir.join(host), pixels.as_bytes(), pixels.width(), pixels.height(), image::ColorType::Rgba8, image::ImageFormat::Png);
+}
+
 fn show_pinned(w: &AppWindow, s: &State) {
-    let site = |(name, url, tint, _): &(&str, &str, u32, &str)| Site {
-        name: (*name).into(),
-        url: (*url).into(),
-        letter: name[..1].into(),
-        tint: color(*tint),
-        picture: s.icon(url),
+    let site = |pin: &Pin| Site {
+        name: pin.name.as_str().into(),
+        url: pin.url.as_str().into(),
+        letter: pin.name.chars().next().unwrap_or('?').to_uppercase().to_string().into(),
+        tint: color(pin.tint),
+        picture: s.icon(&pin.url),
     };
-    w.global::<Ui>().set_pinned(model(PINNED.iter().map(site).collect()));
+    let ui = w.global::<Ui>();
+    update(ui.get_pinned(), s.pins.iter().map(site).collect(), |m| ui.set_pinned(m));
+}
+
+fn show_spaces(w: &AppWindow, s: &State) {
+    let ui = w.global::<Ui>();
+    update(ui.get_spaces(), s.spaces.iter().map(|sp| Space { name: sp.name.as_str().into(), tint: color(sp.tint) }).collect(), |m| ui.set_spaces(m));
+    settings::show_spaces(w, s.spaces.iter().map(|sp| (sp.name.clone(), color(sp.tint))).collect());
+}
+
+/// The address someone typed, if it is one a page can have.
+fn web_address(text: &str) -> Option<String> {
+    search::as_address(text).filter(|url| shield::is_web(url))
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -244,10 +319,9 @@ impl State {
     }
 
     fn new_tab(&mut self, kind: PageKind, url: &str, title: &str) -> Tab {
-        self.next_id += 1;
         let zoom = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5][self.option("zoom").clamp(0, 5) as usize];
         Tab {
-            id: self.next_id,
+            id: engine::next_tab(),
             kind,
             url: url.into(),
             title: title.into(),
@@ -369,8 +443,7 @@ impl State {
 
     fn apply_prefs(&self) {
         use engine::{Pref, set_pref};
-        for (context, _) in self.contexts.iter().zip(self.ready).filter(|(_, ready)| *ready) {
-            let Some(context) = context else { continue };
+        for context in self.spaces.iter().filter(|s| s.ready).filter_map(|s| s.context.as_ref()) {
             set_pref(context, "profile.cookie_controls_mode", Pref::Int(if self.option("third-party-cookies") == 0 { 1 } else { 0 }));
             set_pref(context, "webkit.webprefs.default_font_size", Pref::Int([13, 16, 20, 24][self.option("font-size").clamp(0, 3) as usize]));
             set_pref(context, "webkit.webprefs.minimum_font_size", Pref::Int([0, 12, 14, 16, 18][self.option("min-font").clamp(0, 4) as usize]));
@@ -429,12 +502,16 @@ impl State {
 
     fn save(&mut self) {
         self.store.space = self.space;
+        self.store.pinned = Some(self.pins.clone());
         self.store.spaces = self
             .spaces
             .iter()
             .map(|space| {
-                let tabs: Vec<_> = space.tabs.iter().filter(|t| t.kind == PageKind::Web).collect();
+                let tabs: Vec<_> = space.tabs.iter().filter(|t| t.kind == PageKind::Web && t.url != "about:blank").collect();
                 SavedSpace {
+                    name: space.name.clone(),
+                    tint: space.tint,
+                    folder: space.folder,
                     active: tabs.iter().position(|t| t.id == space.active).unwrap_or(0),
                     tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, progress: 0.0 }).collect(),
                 }
@@ -453,20 +530,96 @@ impl State {
     }
 
     fn clear_browsing_data(&mut self) {
-        for context in self.contexts.iter().flatten() {
+        self.spaces.iter().for_each(SpaceTabs::clear_cookies);
+        self.store.history.clear();
+        self.store.archive.clear();
+        self.closed.clear();
+        self.icons.retain(|host, _| self.pins.iter().any(|p| shield::host_of(&p.url) == *host));
+        self.downloads.retain(|d| matches!(d.state, DownloadState::Active | DownloadState::Paused));
+        // Site storage has no "clear" call, so its folder goes when Tern quits.
+        self.wipe_on_exit = true;
+        self.dirty = true;
+    }
+
+    fn space_of(&self, id: TabId) -> Option<usize> {
+        self.spaces.iter().position(|sp| sp.tabs.iter().any(|t| t.id == id))
+    }
+
+    /// Opens `url` next to the tab it came from, without switching to it.
+    fn open_behind(&mut self, url: &str) {
+        let tab = Tab { eager: true, ..self.new_tab(PageKind::Web, url, &shield::host_of(url)) };
+        let next = self.option("new-tab-position") == 0;
+        self.add(tab, next);
+    }
+
+    fn create_context(&mut self, space: usize) {
+        self.spaces[space].context = engine::create_context(&self.profile, self.spaces[space].folder);
+    }
+
+    fn add_space(&mut self, name: String, tint: u32) {
+        let folder = self.spaces.iter().map(|s| s.folder).chain(self.store.trash.iter().copied()).max().map_or(0, |n| n + 1);
+        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0 });
+        self.create_context(self.spaces.len() - 1);
+        self.dirty = true;
+    }
+
+    /// Closes its tabs and forgets its logins. The last Space stays.
+    fn delete_space(&mut self, at: usize) {
+        if self.spaces.len() < 2 || at >= self.spaces.len() {
+            return;
+        }
+        for id in self.spaces[at].tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+            self.put_to_sleep(id);
+            self.questions.retain(|q| q.tab != id);
+        }
+        let gone = self.spaces.remove(at);
+        gone.clear_cookies();
+        self.store.trash.push(gone.folder);
+        if self.space > at || self.space == self.spaces.len() {
+            self.space -= 1;
+        }
+        self.split = self.split.filter(|&id| self.index_of(id).is_some());
+        // Written now, so the Space cannot come back after a crash without its logins.
+        self.save();
+    }
+
+    /// Removes the folders of deleted Spaces. Only while Chromium is not running.
+    fn empty_trash(store: &mut Store, profile: &Path) {
+        store.trash.retain(|&folder| {
+            let path = engine::space_folder(profile, folder);
+            path.exists() && std::fs::remove_dir_all(path).is_err()
+        });
+    }
+
+    fn pin(&mut self, pin: Pin) {
+        let host = shield::host_of(&pin.url);
+        match self.icons.get(&host) {
+            Some(icon) => save_icon(&self.profile, &host, icon),
+            None => load_pinned_icons(&self.profile, std::slice::from_ref(&pin)),
+        }
+        self.pins.push(pin);
+        self.dirty = true;
+    }
+
+    fn unpin(&mut self, at: usize) {
+        if at < self.pins.len() {
+            let host = shield::host_of(&self.pins.remove(at).url);
+            if !host.is_empty() && !self.pins.iter().any(|p| shield::host_of(&p.url) == host) {
+                let _ = std::fs::remove_file(self.profile.join("icons").join(host));
+            }
+            self.dirty = true;
+        }
+    }
+}
+
+impl SpaceTabs {
+    fn clear_cookies(&self) {
+        if let Some(context) = &self.context {
             if let Some(cookies) = context.cookie_manager(None) {
                 cookies.delete_cookies(None, None, None);
             }
             context.clear_http_cache(None);
         }
-        self.store.history.clear();
-        self.store.archive.clear();
-        self.closed.clear();
-        self.icons.retain(|host, _| PINNED.iter().any(|(_, url, ..)| shield::host_of(url) == *host));
-        self.downloads.retain(|d| matches!(d.state, DownloadState::Active | DownloadState::Paused));
-        // Site storage has no "clear" call, so its folder goes when Tern quits.
-        self.wipe_on_exit = true;
-        self.dirty = true;
     }
 }
 
@@ -478,7 +631,8 @@ impl DownloadEntry {
 
 impl App {
     pub fn new(window: &AppWindow, profile: PathBuf) -> Self {
-        let store = Store::load(&profile);
+        let mut store = Store::load(&profile);
+        State::empty_trash(&mut store, &profile);
         let defaults = settings::prepare(window);
         let downloads = store
             .downloads
@@ -490,12 +644,11 @@ impl App {
             profile,
             dirty: false,
             defaults,
-            contexts: vec![None; SPACES.len()],
-            ready: [false; SPACES.len()],
-            spaces: SPACES.iter().map(|_| SpaceTabs::default()).collect(),
-            space: store.space.min(SPACES.len() - 1),
+            spaces: Vec::new(),
+            space: store.space.min(store.spaces.len() - 1),
+            pins: store.pinned.clone().unwrap_or_else(standard_pins),
+            editing: None,
             split: None,
-            next_id: 0,
             live: 0,
             panes: [0; 2],
             sizes: [(0.0, 0.0); 2],
@@ -540,11 +693,9 @@ impl App {
     /// Call once Chromium is running.
     pub fn engine_started(&self) {
         self.with(|_, s| {
-            for space in 0..SPACES.len() {
-                s.contexts[space] = engine::create_context(&s.profile, space);
-            }
+            (0..s.spaces.len()).for_each(|space| s.create_context(space));
             s.apply_prefs();
-            load_pinned_icons(&s.profile);
+            load_pinned_icons(&s.profile, &s.pins);
         });
         let (app, every_5s) = (self.clone(), Timer::default());
         every_5s.start(TimerMode::Repeated, Duration::from_secs(5), move || app.tick());
@@ -576,13 +727,19 @@ impl App {
             s.save();
             let ids: Vec<_> = s.all_tabs().map(|t| t.id).collect();
             ids.into_iter().for_each(|id| s.put_to_sleep(id));
-            s.contexts.clear();
+            s.spaces.iter_mut().for_each(|space| space.context = None);
             (s.live, s.wipe_on_exit || s.on("clear-on-quit"), s.profile.clone())
         });
         engine::stop(live);
         if wipe {
             let _ = std::fs::remove_dir_all(profile.join("chromium"));
         }
+        self.with(|_, s| {
+            if !s.store.trash.is_empty() {
+                State::empty_trash(&mut s.store, &profile);
+                let _ = s.store.save(&profile);
+            }
+        });
     }
 
     // ---- Events from Chromium ----
@@ -605,6 +762,12 @@ impl App {
                 };
                 let script = format!("if ({y} < 0 || {y} > innerHeight - 40) scrollBy({{top: {y} - innerHeight / 3, behavior: 'instant'}})");
                 return self.with_page(|b| engine::evaluate(tab, b, 0, &script));
+            }
+            Event::UnusedKey(tab) => {
+                if tab == self.current() {
+                    self.command("minimize-sidebar");
+                }
+                return;
             }
             Event::Fullscreen(tab, true) => {
                 if let Some(host) = self.with(|_, s| if s.panes.contains(&tab) { s.tab(tab).map(|t| shield::host_of(&t.url)) } else { None }) {
@@ -637,7 +800,8 @@ impl App {
         }
         self.with(|w, s| {
             let ui = w.global::<Ui>();
-            ui.set_spaces(model(SPACES.iter().map(|(name, tint)| Space { name: (*name).into(), tint: color(*tint) }).collect()));
+            show_spaces(w, s);
+            ui.set_space_colors(model(SPACE_COLORS.map(color).to_vec()));
             show_pinned(w, s);
             ui.set_welcome(!s.store.welcomed);
             if s.store.sidebar_width > 0.0 {
@@ -681,7 +845,8 @@ impl App {
         s.panes = panes;
 
         let parent = native_view(&window);
-        let (sizes, ready, contexts) = (s.sizes, s.ready, s.contexts.clone());
+        let sizes = s.sizes;
+        let contexts: Vec<_> = s.spaces.iter().map(|space| space.context.clone().filter(|_| space.ready)).collect();
         for space in 0..s.spaces.len() {
             let source = s.context_for(space);
             for tab in s.spaces[space].tabs.iter_mut().filter(|t| t.kind == PageKind::Web) {
@@ -706,12 +871,10 @@ impl App {
                             host.invalidate(cef::PaintElementType::VIEW);
                         }
                     });
-                } else if (shown || tab.eager) && !tab.creating && tab.error.is_empty() && ready[source] {
-                    if let Some(context) = &contexts[source] {
-                        tab.view.set(size, scale);
-                        (tab.creating, tab.loading) = (true, true);
-                        engine::create_browser(tab.id, &tab.url, tab.view.clone(), &mut context.clone(), parent);
-                    }
+                } else if (shown || tab.eager) && !tab.creating && tab.error.is_empty() && let Some(context) = &contexts[source] {
+                    tab.view.set(size, scale);
+                    (tab.creating, tab.loading) = (true, true);
+                    engine::create_browser(tab.id, &tab.url, tab.view.clone(), &mut context.clone(), parent);
                 }
             }
         }
@@ -830,6 +993,18 @@ impl App {
         }));
         on!(on_select_space, |app, i| app.go_to_space(i as usize));
         on!(on_open_url, |app, url| app.navigate(&url, false));
+        on!(on_open_behind, |app, url| app.change(|_, s| s.open_behind(&url)));
+        on!(on_move_tab, |app, from, to| app.change(|_, s| {
+            let tabs = &mut s.spaces[s.space].tabs;
+            if (from as usize) < tabs.len() {
+                let tab = tabs.remove(from as usize);
+                tabs.insert(to.clamp(0, tabs.len() as i32) as usize, tab);
+                s.dirty = true;
+            }
+        }));
+        on!(on_menu, |app, what, index, x, y| app.show_menu(&what, index as usize, x, y));
+        on!(on_finish_dialog, |app, name, url, color| app.finish_dialog(name.trim(), &url, color as usize));
+        on!(on_remove_dialog, |app| app.remove_dialog());
         on!(on_open_settings, |app, slug| app.open_settings(&slug));
         on!(on_back, |app| app.with_page(|b| b.go_back()));
         on!(on_forward, |app| app.with_page(|b| b.go_forward()));
@@ -842,9 +1017,7 @@ impl App {
             app.set_setting(&key, !on as i32);
         });
         on!(on_open_archive, |app| {
-            app.open_command("");
-            app.window.unwrap().global::<Ui>().set_filter(1);
-            app.show_hits();
+            app.open_list(1);
         });
         on!(on_sidebar_changed, |app| app.with(|w, s| {
             let ui = w.global::<Ui>();
@@ -866,10 +1039,15 @@ impl App {
             app.window.unwrap().global::<Ui>().set_find_open(false);
         });
         on!(on_finish_welcome, |app, engine, shield, import| app.finish_welcome(engine, shield, import));
-        on!(on_choose_page_menu, |app, i| app.with(|w, s| {
-            engine::choose_menu_item(s.menu.get(i as usize).copied());
-            w.global::<Ui>().set_page_menu(PageMenu::default());
-        }));
+        on!(on_choose_page_menu, |app, i| {
+            let action = app.with(|w, s| {
+                w.global::<Ui>().set_page_menu(PageMenu::default());
+                std::mem::take(&mut s.menu).get(i as usize).cloned().unwrap_or(MenuAction::Nothing)
+            });
+            // Chromium waits for an answer, also when the choice was one of ours.
+            engine::choose_menu_item(if let MenuAction::Page(id) = action { Some(id) } else { None });
+            app.run_menu(action);
+        });
         on!(on_answer, |app, id, allow| app.change(|_, s| {
             // A click meant for the page, or for the question before, must not say yes.
             if allow && s.asked.elapsed() < Duration::from_millis(500) {
@@ -925,7 +1103,10 @@ impl App {
 
     fn pointer(&self, pane: i32, event: slint::language::PointerEvent, x: f32, y: f32) {
         use slint::language::{PointerEventButton as Button, PointerEventKind as Kind};
+        // Holding Control turns a click into a right click on a Mac.
+        let right = cfg!(target_os = "macos") && event.button == Button::Left && event.modifiers.meta && event.kind != Kind::Move;
         let (button, flag) = match event.button {
+            Button::Left if right => (MouseButtonType::RIGHT, false),
             Button::Left => (MouseButtonType::LEFT, true),
             Button::Right => (MouseButtonType::RIGHT, false),
             Button::Middle => (MouseButtonType::MIDDLE, false),
@@ -969,11 +1150,25 @@ impl App {
             ui.set_overlay(Overlay::None);
             return true;
         }
+        if escape && pressed && ui.get_page_menu().open {
+            ui.invoke_choose_page_menu(-1);
+            return true;
+        }
+        use slint::platform::Key;
+        let switches_tab = [Key::Tab, Key::Backtab].iter().any(|k| event.text == SharedString::from(*k)) && (event.modifiers.control || event.modifiers.meta);
+        if switches_tab || [Key::F5, Key::F12].iter().any(|k| event.text == SharedString::from(*k)) {
+            return false;
+        }
         let browser = { let id = self.current(); self.with(|_, s| s.tab(id).and_then(|t| t.browser.clone())) };
         let Some(browser) = browser else { return false };
         if event.modifiers.control {
             let Some(frame) = browser.focused_frame() else { return false };
             let edit: fn(&cef::Frame) = match event.text.to_lowercase().as_str() {
+                // Bold, in pages that have it. `Event::UnusedKey` brings it back from the rest.
+                "b" if !event.modifiers.alt && !event.modifiers.shift => {
+                    engine::with_host(&browser, |host| input::key(&host, &event, pressed));
+                    return true;
+                }
                 "c" if !event.modifiers.alt => |f| f.copy(),
                 "x" => |f| f.cut(),
                 "v" => |f| f.paste(),
@@ -981,7 +1176,7 @@ impl App {
                 "z" if event.modifiers.shift => |f| f.redo(),
                 "z" => |f| f.undo(),
                 // Moving to the start or end of a line or page is the page's business.
-                t if t.chars().all(|c| matches!(c, '\u{F700}'..='\u{F703}') || c == '\u{8}') => {
+                t if !event.modifiers.alt && t.chars().all(|c| matches!(c, '\u{F700}'..='\u{F703}') || c == '\u{8}') => {
                     engine::with_host(&browser, |host| input::key(&host, &event, pressed));
                     return true;
                 }
@@ -1023,7 +1218,7 @@ impl App {
     }
 
     fn go_to_space(&self, space: usize) {
-        if space >= SPACES.len() {
+        if space >= self.with(|_, s| s.spaces.len()) {
             return;
         }
         self.change(|_, s| {
@@ -1091,6 +1286,14 @@ impl App {
         });
     }
 
+    fn step_tab(&self, by: i32) {
+        let next = self.with(|_, s| {
+            let (count, at) = (s.tabs().len() as i32, s.index_of(s.active()).unwrap_or(0) as i32);
+            (at + by).rem_euclid(count.max(1))
+        });
+        self.select_index(next);
+    }
+
     fn find(&self, text: &str, forward: bool) {
         // Chromium treats the same text again as "next match".
         let again = self.with(|_, s| std::mem::replace(&mut s.find_text, text.into()) == text);
@@ -1142,16 +1345,49 @@ impl App {
                 }));
                 ui.set_focused_pane(1);
             }),
-            "bookmark" => self.change(|_, s| {
-                let Some(tab) = s.tab(id).filter(|t| t.kind == PageKind::Web) else { return };
-                let page = Page { url: tab.url.clone(), title: tab.title.clone(), time: now(), progress: 0.0 };
-                let before = s.store.bookmarks.len();
-                s.store.bookmarks.retain(|b| b.url != page.url);
-                if s.store.bookmarks.len() == before {
+            "bookmark" => {
+                let known = self.with(|_, s| {
+                    let Some(tab) = s.tab(id).filter(|t| t.kind == PageKind::Web) else { return None };
+                    let page = Page { url: tab.url.clone(), title: tab.title.clone(), time: now(), progress: 0.0 };
+                    if s.store.bookmarks.iter().any(|b| b.url == page.url) {
+                        return Some(page.url);
+                    }
                     s.store.bookmarks.push(page);
+                    s.dirty = true;
+                    None
+                });
+                match known {
+                    Some(url) => self.edit(Editing::Bookmark(url)),
+                    None => self.sync(),
                 }
-                s.dirty = true;
-            }),
+            }
+            "add-bookmark" => self.edit(Editing::NewBookmark),
+            "add-pin" => self.edit(Editing::NewPin { name: String::new(), url: String::new() }),
+            "new-space" => self.edit(Editing::NewSpace),
+            "pin" => {
+                let Some((name, url)) = self.with(|_, s| s.tab(id).filter(|t| t.kind == PageKind::Web).map(|t| (t.title.clone(), t.url.clone()))) else { return };
+                match self.with(|_, s| s.pins.iter().position(|p| p.url == url)) {
+                    Some(at) => self.run_menu(MenuAction::RemovePin(at)),
+                    None => self.edit(Editing::NewPin { name, url }),
+                }
+            }
+            "next-tab" => self.step_tab(1),
+            "previous-tab" => self.step_tab(-1),
+            "hard-reload" => self.with_page(|b| b.reload_ignore_cache()),
+            "print" => self.with_page(|b| engine::with_host(b, |h| h.print())),
+            "history" => self.open_list(2),
+            "bookmarks" => self.open_list(3),
+            "view-source" => {
+                if let Some(url) = self.with(|_, s| s.tab(id).map(|t| t.url.clone())).filter(|u| shield::is_web(u)) {
+                    self.navigate(&format!("view-source:{url}"), true);
+                }
+            }
+            "find-next" | "find-previous" => {
+                let text = self.with(|_, s| s.find_text.clone());
+                if text.is_empty() { ui.set_find_open(true) } else { self.find(&text, name == "find-next") }
+            }
+            "minimize-window" => window.window().set_minimized(true),
+            "full-screen" => window.window().set_fullscreen(!window.window().is_fullscreen()),
             "toggle-shield" => {
                 self.change(|_, s| {
                     let Some(host) = s.tab(id).map(|t| shield::host_of(&t.url)).filter(|h| !h.is_empty()) else { return };
@@ -1204,6 +1440,314 @@ impl App {
                 }
             }
         }
+    }
+
+    fn run_menu(&self, action: MenuAction) {
+        let with_tab = |id: TabId, f: &dyn Fn(&Browser)| {
+            if let Some(browser) = self.with(|_, s| s.tab(id).and_then(|t| t.browser.clone())) {
+                f(&browser);
+            }
+        };
+        match action {
+            MenuAction::Nothing | MenuAction::Page(_) => {}
+            MenuAction::Command(name) => self.command(name),
+            MenuAction::Open(url) => self.navigate(&url, true),
+            MenuAction::OpenBehind(url) => self.change(|_, s| s.open_behind(&url)),
+            MenuAction::OpenInSplit(url) => self.change(|w, s| {
+                let tab = s.new_tab(PageKind::Web, &url, &shield::host_of(&url));
+                s.split = Some(s.add(tab, true));
+                w.global::<Ui>().set_focused_pane(1);
+            }),
+            MenuAction::OpenInSpace(space, url) => {
+                self.go_to_space(space);
+                self.navigate(&url, true);
+            }
+            MenuAction::Copy(text) => {
+                copy_text(&text);
+                self.notice("Address copied");
+            }
+            MenuAction::Save(id, url) => with_tab(id, &|b| engine::with_host(b, |h| h.start_download(Some(&url.as_str().into())))),
+            MenuAction::Inspect(id, x, y) => with_tab(id, &|b| engine::with_host(b, |h| h.show_dev_tools(None, None, None, Some(&cef::Point { x, y })))),
+            MenuAction::Reload(id) => with_tab(id, &|b| b.reload()),
+            MenuAction::Mute(id) => with_tab(id, &|b| engine::with_host(b, |h| h.set_audio_muted(1 - h.is_audio_muted()))),
+            MenuAction::Duplicate(id) => self.change(|_, s| {
+                let Some((at, url, title)) = s.index_of(id).map(|i| (i, s.tabs()[i].url.clone(), s.tabs()[i].title.clone())) else { return };
+                let tab = s.new_tab(PageKind::Web, &url, &title);
+                let new = tab.id;
+                s.spaces[s.space].tabs.insert(at + 1, tab);
+                s.select(new);
+            }),
+            MenuAction::Close(ids) => {
+                self.change(|_, s| ids.into_iter().for_each(|id| s.close(id)));
+                self.focus_page();
+            }
+            MenuAction::MoveToSpace(id, space) => self.move_to_space(id, space),
+            MenuAction::Edit(what) => self.edit(what),
+            MenuAction::MovePin(from, to) => self.with(|w, s| {
+                let pin = s.pins.remove(from);
+                s.pins.insert(to, pin);
+                s.dirty = true;
+                show_pinned(w, s);
+            }),
+            MenuAction::RemovePin(at) => {
+                self.with(|w, s| {
+                    s.unpin(at);
+                    show_pinned(w, s);
+                });
+                self.notice("Unpinned");
+            }
+            MenuAction::RemoveBookmark(url) => {
+                self.change(|_, s| {
+                    s.store.bookmarks.retain(|b| b.url != url);
+                    s.dirty = true;
+                });
+                self.refresh_list();
+                self.notice("Bookmark removed");
+            }
+            MenuAction::ForgetPage(url) => {
+                self.with(|_, s| {
+                    s.store.history.retain(|p| p.url != url);
+                    s.dirty = true;
+                });
+                self.refresh_list();
+            }
+        }
+    }
+
+    /// Updates the command bar after something in it was removed.
+    fn refresh_list(&self) {
+        if self.window.unwrap().global::<Ui>().get_overlay() == Overlay::Command {
+            self.show_hits();
+        }
+    }
+
+    /// Right click on something that belongs to Tern. Pages go through `Event::Menu`.
+    fn show_menu(&self, what: &str, index: usize, x: f32, y: f32) {
+        use MenuAction as Do;
+        let current = self.current();
+        self.with(|w, s| {
+            let mut lines: Vec<MenuLine> = Vec::new();
+            let mut add = |text: &str, action| lines.push((text.into(), action));
+            match what {
+                "tab" => {
+                    let Some(tab) = s.tabs().get(index) else { return };
+                    let (id, url) = (tab.id, tab.url.clone());
+                    let ids: Vec<_> = s.tabs().iter().map(|t| t.id).collect();
+                    add("New tab", Do::Command("new-tab"));
+                    if tab.kind == PageKind::Web {
+                        add("", Do::Nothing);
+                        add("Reload", Do::Reload(id));
+                        add("Duplicate", Do::Duplicate(id));
+                        let muted = tab.browser.as_ref().and_then(|b| b.host()).is_some_and(|h| h.is_audio_muted() == 1);
+                        if tab.browser.is_some() {
+                            add(if muted { "Unmute tab" } else { "Mute tab" }, Do::Mute(id));
+                        }
+                        match s.pins.iter().position(|p| p.url == url) {
+                            Some(at) => add("Unpin this site", Do::RemovePin(at)),
+                            None => add("Pin this site", Do::Edit(Editing::NewPin { name: tab.title.clone(), url: url.clone() })),
+                        }
+                        add("Copy address", Do::Copy(url));
+                        add("", Do::Nothing);
+                        for (i, space) in s.spaces.iter().enumerate().filter(|(i, _)| *i != s.space) {
+                            add(&format!("Move to {}", space.name), Do::MoveToSpace(id, i));
+                        }
+                    }
+                    add("", Do::Nothing);
+                    add("Close", Do::Close(vec![id]));
+                    if ids.len() > 1 {
+                        add("Close other tabs", Do::Close(ids.iter().copied().filter(|&i| i != id).collect()));
+                    }
+                    if index + 1 < ids.len() {
+                        add(if s.on("tab-layout") { "Close tabs to the right" } else { "Close tabs below" }, Do::Close(ids[index + 1..].to_vec()));
+                    }
+                    if !s.closed.is_empty() {
+                        add("Reopen closed tab", Do::Command("reopen-tab"));
+                    }
+                }
+                "tabs" => {
+                    add("New tab", Do::Command("new-tab"));
+                    if !s.closed.is_empty() {
+                        add("Reopen closed tab", Do::Command("reopen-tab"));
+                    }
+                }
+                "pin" => {
+                    let Some(pin) = s.pins.get(index) else { return };
+                    add("Open in new tab", Do::Open(pin.url.clone()));
+                    add("Open in the background", Do::OpenBehind(pin.url.clone()));
+                    add("Copy address", Do::Copy(pin.url.clone()));
+                    add("", Do::Nothing);
+                    add("Edit", Do::Edit(Editing::Pin(index)));
+                    if index > 3 {
+                        add("Show in the sidebar", Do::MovePin(index, 3));
+                    }
+                    if index > 0 {
+                        add("Move left", Do::MovePin(index, index - 1));
+                    }
+                    if index + 1 < s.pins.len() {
+                        add("Move right", Do::MovePin(index, index + 1));
+                    }
+                    add("Unpin", Do::RemovePin(index));
+                    add("", Do::Nothing);
+                    add("Pin another site", Do::Command("add-pin"));
+                }
+                "space" => {
+                    let Some(space) = s.spaces.get(index) else { return };
+                    add(&format!("Edit {}", space.name), Do::Edit(Editing::Space(index)));
+                    if s.spaces.len() > 1 {
+                        add(&format!("Delete {}", space.name), Do::Edit(Editing::DeleteSpace(index)));
+                    }
+                    add("", Do::Nothing);
+                    add("New Space", Do::Command("new-space"));
+                }
+                "star" => {
+                    let url = s.tab(current).map(|t| t.url.clone()).unwrap_or_default();
+                    add(if s.store.bookmarks.iter().any(|b| b.url == url) { "Edit bookmark" } else { "Bookmark this page" }, Do::Command("bookmark"));
+                    add("Show all bookmarks", Do::Command("bookmarks"));
+                }
+                _ => {
+                    let Some(Action::Open(url) | Action::Restore(url)) = s.actions.get(index) else { return };
+                    add("Open in new tab", Do::Open(url.clone()));
+                    add("Open in the background", Do::OpenBehind(url.clone()));
+                    add("Copy address", Do::Copy(url.clone()));
+                    if s.store.bookmarks.iter().any(|b| b.url == *url) {
+                        add("", Do::Nothing);
+                        add("Edit bookmark", Do::Edit(Editing::Bookmark(url.clone())));
+                        add("Remove bookmark", Do::RemoveBookmark(url.clone()));
+                    }
+                    if s.store.history.iter().any(|p| p.url == *url) {
+                        add("", Do::Nothing);
+                        add("Remove from history", Do::ForgetPage(url.clone()));
+                    }
+                }
+            }
+            open_menu(w, s, x, y, lines);
+        });
+    }
+
+    /// Shows the dialog for `what`.
+    fn edit(&self, what: Editing) {
+        self.with(|w, s| {
+            let color_of = |tint: u32| SPACE_COLORS.iter().position(|&c| c == tint).unwrap_or(0) as i32;
+            let page = |title: &str, name: &str, url: &str, ok: &str, remove: &str| Dialog {
+                title: title.into(), has_name: true, name: name.into(), has_url: true, url: url.into(), ok: ok.into(), remove: remove.into(), ..Default::default()
+            };
+            let dialog = match &what {
+                Editing::NewPin { name, url } => page("Pin a site", name, url, "Pin", ""),
+                Editing::Pin(at) => {
+                    let Some(pin) = s.pins.get(*at) else { return };
+                    page("Edit pinned site", &pin.name, &pin.url, "Save", "Unpin")
+                }
+                Editing::NewBookmark => page("Add a bookmark", "", "", "Add", ""),
+                Editing::Bookmark(url) => {
+                    let Some(mark) = s.store.bookmarks.iter().find(|b| b.url == *url) else { return };
+                    page("Edit bookmark", &mark.title, &mark.url, "Save", "Remove")
+                }
+                Editing::NewSpace => {
+                    let unused = SPACE_COLORS.iter().position(|c| s.spaces.iter().all(|sp| sp.tint != *c)).unwrap_or(0);
+                    let text = "It gets its own tabs, and its own cookies and logins.";
+                    Dialog { title: "New Space".into(), text: text.into(), has_name: true, has_color: true, color: unused as i32, ok: "Create".into(), ..Default::default() }
+                }
+                Editing::Space(at) => {
+                    let Some(space) = s.spaces.get(*at) else { return };
+                    let remove = if s.spaces.len() > 1 { "Delete" } else { "" };
+                    Dialog { title: "Edit Space".into(), has_name: true, name: space.name.as_str().into(), has_color: true, color: color_of(space.tint), ok: "Save".into(), remove: remove.into(), ..Default::default() }
+                }
+                Editing::DeleteSpace(at) => {
+                    let Some(space) = s.spaces.get(*at) else { return };
+                    let tabs = match space.tabs.iter().filter(|t| t.kind == PageKind::Web).count() { 0 => String::new(), 1 => "closes its tab and ".into(), n => format!("closes its {n} tabs and ") };
+                    let text = format!("This {tabs}signs you out of every site in it. It cannot be undone. Bookmarks and history stay.");
+                    Dialog { title: format!("Delete {}?", space.name).into(), text: text.into(), ok: "Delete".into(), danger: true, ..Default::default() }
+                }
+            };
+            s.editing = Some(what);
+            let ui = w.global::<Ui>();
+            // Off first, so the fields start with the new text.
+            ui.set_dialog(Dialog::default());
+            ui.set_overlay(Overlay::None);
+            ui.set_dialog(Dialog { open: true, ..dialog });
+        });
+    }
+
+    fn finish_dialog(&self, name: &str, url: &str, color: usize) {
+        let Some(what) = self.with(|_, s| s.editing.clone()) else { return };
+        let complain = |text: &str| {
+            let window = self.window.unwrap();
+            let ui = window.global::<Ui>();
+            ui.set_dialog(Dialog { error: text.into(), ..ui.get_dialog() });
+        };
+        let needs_url = matches!(what, Editing::NewPin { .. } | Editing::Pin(_) | Editing::NewBookmark | Editing::Bookmark(_));
+        let url = match web_address(url) {
+            Some(url) => url,
+            None if needs_url => return complain("That is not a web address. It should look like example.com."),
+            None => String::new(),
+        };
+        if name.is_empty() && matches!(what, Editing::NewSpace | Editing::Space(_)) {
+            return complain("Give the Space a name.");
+        }
+        let name = if name.is_empty() { shield::host_of(&url) } else { name.to_string() };
+        let tint = SPACE_COLORS[color.min(SPACE_COLORS.len() - 1)];
+        let mut go_to = None;
+        self.change(|w, s| {
+            match what {
+                Editing::NewPin { .. } => {
+                    let host = shield::host_of(&url);
+                    let sum = host.bytes().map(usize::from).sum::<usize>();
+                    s.pin(Pin { name, url, tint: TILE_COLORS[sum % TILE_COLORS.len()] });
+                }
+                Editing::Pin(at) if at < s.pins.len() => {
+                    let tint = s.pins[at].tint;
+                    if s.pins[at].url == url {
+                        s.pins[at].name = name;
+                    } else {
+                        s.unpin(at);
+                        s.pin(Pin { name, url, tint });
+                        let pin = s.pins.pop().unwrap();
+                        s.pins.insert(at, pin);
+                    }
+                }
+                Editing::NewBookmark => {
+                    s.store.bookmarks.retain(|b| b.url != url);
+                    s.store.bookmarks.push(Page { url, title: name, time: now(), progress: 0.0 });
+                }
+                Editing::Bookmark(old) => {
+                    s.store.bookmarks.retain(|b| b.url == old || b.url != url);
+                    if let Some(mark) = s.store.bookmarks.iter_mut().find(|b| b.url == old) {
+                        (mark.url, mark.title) = (url, name);
+                    }
+                }
+                Editing::NewSpace => {
+                    s.add_space(name, tint);
+                    go_to = Some(s.spaces.len() - 1);
+                }
+                Editing::Space(at) if at < s.spaces.len() => (s.spaces[at].name, s.spaces[at].tint) = (name, tint),
+                Editing::DeleteSpace(at) => {
+                    s.delete_space(at);
+                    // Makes sure the Space that is left has a tab.
+                    go_to = Some(s.space);
+                }
+                Editing::Pin(_) | Editing::Space(_) => {}
+            }
+            s.dirty = true;
+            s.editing = None;
+            w.global::<Ui>().set_dialog(Dialog::default());
+            show_pinned(w, s);
+            show_spaces(w, s);
+        });
+        if let Some(space) = go_to {
+            self.go_to_space(space);
+        }
+    }
+
+    fn remove_dialog(&self) {
+        let action = match self.with(|_, s| s.editing.take()) {
+            // This one asks first.
+            Some(Editing::Space(at)) => return self.edit(Editing::DeleteSpace(at)),
+            Some(Editing::Pin(at)) => MenuAction::RemovePin(at),
+            Some(Editing::Bookmark(url)) => MenuAction::RemoveBookmark(url),
+            _ => MenuAction::Nothing,
+        };
+        self.window.unwrap().global::<Ui>().set_dialog(Dialog::default());
+        self.run_menu(action);
     }
 
     /// The page opens again in the other Space, because it has its own cookies there.
@@ -1267,18 +1811,23 @@ impl App {
             "import" => self.import(0),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             "licenses" => self.navigate("chrome://credits/", true),
-            "space-0" | "space-1" | "space-2" => self.go_to_space((key.as_bytes()[6] - b'0') as usize),
+            "new-space" => self.command("new-space"),
+            _ if key.starts_with("space-") => self.edit(Editing::Space(key[6..].parse().unwrap_or(0))),
             "clear-data" => {
                 self.change(|_, s| s.clear_browsing_data());
                 self.notice("Browsing data cleared. Site storage goes when you quit.");
             }
             "delete-data" => {
-                self.change(|_, s| {
+                self.change(|w, s| {
                     s.clear_browsing_data();
+                    (0..s.pins.len()).rev().for_each(|at| s.unpin(at));
+                    s.pins = standard_pins();
+                    load_pinned_icons(&s.profile, &s.pins);
+                    show_pinned(w, s);
                     s.store.bookmarks.clear();
                     s.store.blocked.clear();
                     s.split = None;
-                    for space in (0..SPACES.len()).rev() {
+                    for space in (0..s.spaces.len()).rev() {
                         s.space = space;
                         let ids: Vec<_> = s.tabs().iter().map(|t| t.id).collect();
                         ids.into_iter().for_each(|id| s.close(id));
@@ -1302,6 +1851,13 @@ impl App {
     }
 
     // ---- Command bar ----
+
+    /// Opens the command bar on one of its filters.
+    fn open_list(&self, filter: i32) {
+        self.open_command("");
+        self.window.unwrap().global::<Ui>().set_filter(filter);
+        self.show_hits();
+    }
 
     fn open_command(&self, text: &str) {
         let window = self.window.unwrap();
@@ -1348,16 +1904,17 @@ impl App {
 
 impl State {
     fn restore_tabs(&mut self) {
-        if self.option("startup") == 0 {
-            for (space, saved) in std::mem::take(&mut self.store.spaces).into_iter().take(SPACES.len()).enumerate() {
-                for (i, page) in saved.tabs.into_iter().enumerate() {
-                    let tab = Tab { last_used: page.time, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
-                    if i == saved.active {
-                        self.spaces[space].active = tab.id;
-                    }
-                    self.spaces[space].tabs.push(tab);
+        let reopen = self.option("startup") == 0;
+        for saved in std::mem::take(&mut self.store.spaces) {
+            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0 };
+            for (i, page) in saved.tabs.into_iter().enumerate().filter(|_| reopen) {
+                let tab = Tab { last_used: page.time, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
+                if i == saved.active {
+                    space.active = tab.id;
                 }
+                space.tabs.push(tab);
             }
+            self.spaces.push(space);
         }
         if self.tabs().is_empty() {
             let tab = self.new_tab(PageKind::Start, "", "New tab");
@@ -1370,8 +1927,10 @@ impl State {
 fn handle(w: &AppWindow, s: &mut State, event: Event) {
     let ui = w.global::<Ui>();
     match event {
-        Event::ContextReady(space) => {
-            s.ready[space] = true;
+        Event::ContextReady(folder) => {
+            if let Some(space) = s.spaces.iter_mut().find(|space| space.folder == folder) {
+                space.ready = true;
+            }
             s.apply_prefs();
         }
         Event::Created(id, browser) => {
@@ -1386,7 +1945,21 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 None => engine::with_host(&browser, |host| host.close_browser(1)),
             }
         }
-        Event::Closed => s.live = s.live.saturating_sub(1),
+        Event::Closed(id, browser) => {
+            s.live = s.live.saturating_sub(1);
+            // The page closed itself, like a "Sign in with" window when it is done.
+            if s.tab(id).and_then(|t| t.browser.as_ref()).is_some_and(|b| b.identifier() == browser)
+                && let Some(space) = s.space_of(id)
+            {
+                if let Some(tab) = s.tab(id) {
+                    tab.browser = None;
+                }
+                engine::forget(id);
+                let here = std::mem::replace(&mut s.space, space);
+                s.close(id);
+                s.space = here;
+            }
+        }
         Event::Loading { tab: id, loading, back, forward } => {
             let Some(tab) = s.tab(id) else { return };
             if loading && !tab.loading {
@@ -1396,7 +1969,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             if !loading {
                 apply_zoom(tab);
                 let (url, title, ok) = (tab.url.clone(), tab.title.clone(), tab.error.is_empty());
-                if ok && url.starts_with("http") {
+                if ok && url.starts_with("http") && !title.starts_with("view-source:") {
                     s.store.visit(&url, &title);
                     s.dirty = true;
                 }
@@ -1427,6 +2000,9 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             tab.title = title.clone();
             // Going back finishes loading before the title arrives.
             let url = tab.url.clone();
+            if title.starts_with("view-source:") {
+                return;
+            }
             if let Some(page) = s.store.history.iter_mut().rev().find(|p| p.url == url) {
                 page.title = title;
             }
@@ -1436,6 +2012,9 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             let Some(tab) = s.tab(id) else { return };
             let (host, icon) = (shield::host_of(&tab.url), Image::from_rgba8_premultiplied(pixels));
             tab.icon = Some(icon.clone());
+            if !s.icons.contains_key(&host) && s.pins.iter().any(|p| shield::host_of(&p.url) == host) {
+                save_icon(&s.profile, &host, &icon);
+            }
             s.icons.insert(host, icon);
             show_pinned(w, s);
         }
@@ -1473,7 +2052,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         Event::Open { from, url, background } => {
             let next = s.option("new-tab-position") == 0;
             // Open it in the Space the link was in.
-            if let Some(space) = s.spaces.iter().position(|sp| sp.tabs.iter().any(|t| t.id == from)) {
+            if let Some(space) = s.space_of(from) {
                 let here = std::mem::replace(&mut s.space, space);
                 let tab = Tab { eager: true, ..s.new_tab(PageKind::Web, &url, &shield::host_of(&url)) };
                 let id = s.add(tab, next);
@@ -1482,6 +2061,19 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 }
                 s.space = here;
             }
+        }
+        Event::OpenWindow { from, tab: id, view, background } => {
+            let Some(space) = s.space_of(from) else { return };
+            let here = std::mem::replace(&mut s.space, space);
+            // The page that opened this can write in it until it loads, so do not show the
+            // address it is going to before it is there.
+            let tab = Tab { id, view, creating: true, loading: true, ..s.new_tab(PageKind::Web, "about:blank", "New tab") };
+            let next = s.option("new-tab-position") == 0;
+            s.add(tab, next);
+            if !background {
+                s.select(id);
+            }
+            s.space = here;
         }
         Event::Blocked(id, kind) => {
             s.store.count_blocked();
@@ -1556,12 +2148,12 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             }
         }
         Event::AskGone(request) => s.questions.retain(|q| q.request != request),
-        Event::Menu { tab, x, y, items } => {
-            let Some(pane) = s.panes.iter().position(|&t| t == tab).filter(|_| !items.is_empty()) else { return engine::choose_menu_item(None) };
+        Event::Menu(menu) => {
+            let Some(pane) = s.panes.iter().position(|&t| t == menu.tab) else { return engine::choose_menu_item(None) };
             let (left, top) = page_origin(w, pane, s.sizes);
-            s.menu = items.iter().map(|(id, _)| *id).collect();
-            let labels = items.into_iter().map(|(_, label)| label.into()).collect();
-            ui.set_page_menu(PageMenu { open: true, x: left + x, y: top + y, items: model(labels) });
+            let (x, y) = (left + menu.x, top + menu.y);
+            let lines = page_menu(s, menu);
+            open_menu(w, s, x, y, lines);
         }
         Event::Fullscreen(tab, on) => {
             if if on { s.panes.contains(&tab) } else { s.fullscreen == tab } {
@@ -1573,8 +2165,76 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
                 }
             }
         }
-        Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
+        Event::UnusedKey(_) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
     }
+}
+
+fn open_menu(w: &AppWindow, s: &mut State, x: f32, y: f32, mut lines: Vec<MenuLine>) {
+    // Groups can be empty, so drop lines that separate nothing.
+    lines.dedup_by(|a, b| a.0.is_empty() && b.0.is_empty());
+    while lines.last().is_some_and(|l| l.0.is_empty()) {
+        lines.pop();
+    }
+    if lines.first().is_some_and(|l| l.0.is_empty()) {
+        lines.remove(0);
+    }
+    let (labels, actions) = lines.into_iter().map(|(text, action)| (SharedString::from(text), action)).unzip();
+    s.menu = actions;
+    w.global::<Ui>().set_page_menu(PageMenu { open: true, x, y, items: model(labels) });
+}
+
+/// Right click inside a page.
+fn page_menu(s: &mut State, menu: engine::Menu) -> Vec<MenuLine> {
+    use MenuAction as Do;
+    /// Chromium's number for "View source", which would open another program.
+    const VIEW_SOURCE: i32 = 132;
+    let mut lines: Vec<MenuLine> = Vec::new();
+    let mut add = |text: &str, action| lines.push((text.into(), action));
+    let on_page = menu.link.is_empty() && menu.image.is_empty() && menu.selection.is_empty() && !menu.editable;
+    if shield::is_web(&menu.link) {
+        add("Open link in new tab", Do::OpenBehind(menu.link.clone()));
+        add("Open link in split view", Do::OpenInSplit(menu.link.clone()));
+        for (i, space) in s.spaces.iter().enumerate().filter(|(i, _)| *i != s.space) {
+            add(&format!("Open link in {}", space.name), Do::OpenInSpace(i, menu.link.clone()));
+        }
+        add("", Do::Nothing);
+        add("Download linked file", Do::Save(menu.tab, menu.link.clone()));
+    }
+    if !menu.link.is_empty() {
+        add("Copy link address", Do::Copy(menu.link));
+        add("", Do::Nothing);
+    }
+    if shield::is_web(&menu.image) {
+        add("Open image in new tab", Do::Open(menu.image.clone()));
+        add("Download image", Do::Save(menu.tab, menu.image.clone()));
+        add("Copy image address", Do::Copy(menu.image));
+        add("", Do::Nothing);
+    }
+    let selection = menu.selection.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !selection.is_empty() && !menu.editable {
+        let engine = s.option("search-engine") as usize;
+        let name = search::ENGINES.get(engine).map_or("the web", |e| e.0);
+        let short: String = selection.chars().take(18).collect();
+        let dots = if short.len() < selection.len() { "..." } else { "" };
+        add(&format!("Search {name} for \"{short}{dots}\""), Do::Open(search::search_url(&selection, engine)));
+    }
+    for (id, label) in menu.items.into_iter().filter(|(id, _)| *id != VIEW_SOURCE) {
+        add(&label, Do::Page(id));
+    }
+    if on_page {
+        add("Reload", Do::Reload(menu.tab));
+        add("", Do::Nothing);
+        add("Bookmark this page", Do::Command("bookmark"));
+        add("Pin or unpin this site", Do::Command("pin"));
+        add("Copy page address", Do::Command("copy-address"));
+        add("", Do::Nothing);
+        add("View page source", Do::Command("view-source"));
+    }
+    if s.on("dev-tools") {
+        add("", Do::Nothing);
+        add("Inspect", Do::Inspect(menu.tab, menu.x as i32, menu.y as i32));
+    }
+    lines
 }
 
 fn leave_fullscreen(s: &mut State, tab: TabId) {
@@ -1671,7 +2331,7 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
     let query = query.trim();
     let icons = Icons::get(w);
     let wants = |group: i32, key: &str| if filter == ALL { key.is_empty() || s.on(key) } else { filter == group };
-    let limit = if filter == ALL { 4 } else { 30 };
+    let limit = if filter == ALL { 4 } else { 100 };
     let mut hits: Vec<(&str, Hit, Action)> = Vec::new();
 
     let line = |icon: IconSource, title: &str, detail: &str| {
@@ -1687,7 +2347,7 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
     // Open tabs in every Space, most recent first.
     let mut tabs = Vec::new();
     if wants(TABS, "result-tabs") {
-        for (space, name) in SPACES.iter().map(|(n, _)| n).enumerate() {
+        for (space, name) in s.spaces.iter().map(|sp| &sp.name).enumerate() {
             for t in s.spaces[space].tabs.iter().filter(|t| t.kind == PageKind::Web && !(space == s.space && t.id == s.active())) {
                 if let Some(score) = search::score(query, &t.title, &t.url) {
                     let hit = Hit { note: "Switch to tab".into(), ..page_line(&t.title, &t.url) };
@@ -1731,6 +2391,9 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
         }
         hits.push(web);
     }
+    if filter == BOOKMARKS && query.is_empty() {
+        hits.push(("", line(icons.get_plus(), "Add a bookmark", ""), Action::Command("add-bookmark".into())));
+    }
     hits.extend(tabs.into_iter().take(limit).map(|(_, hit, action)| ("OPEN TABS", hit, action)));
     if filter == TABS {
         let archived = s.store.archive.iter().rev().filter(|p| search::score(query, &p.title, &p.url).is_some()).take(30);
@@ -1744,18 +2407,21 @@ fn find_hits(w: &AppWindow, s: &State, query: &str, filter: i32) -> (Vec<Hit>, V
             (icons.get_split(), if s.split.is_some() { "Close split view" } else { "Split view" }.into(), "Ctrl Shift \\", "split".into()),
             (icons.get_plus(), "New tab".into(), "Ctrl T", "new-tab".into()),
             (icons.get_sidebar(), "Show or hide the sidebar".into(), "Ctrl Shift S", "sidebar".into()),
-            (icons.get_sidebar(), "Minimize or expand the sidebar".into(), "Ctrl Shift M", "minimize-sidebar".into()),
+            (icons.get_sidebar(), "Minimize or expand the sidebar".into(), "Ctrl B", "minimize-sidebar".into()),
             (icons.get_layers(), "Switch between vertical and horizontal tabs".into(), "", "layout".into()),
             (icons.get_moon(), "Switch between light and dark".into(), "", "theme".into()),
             (icons.get_download(), "Show downloads".into(), "Ctrl J", "downloads".into()),
+            (icons.get_bookmark(), "Add a bookmark".into(), "", "add-bookmark".into()),
+            (icons.get_layers(), "New Space".into(), "", "new-space".into()),
             (icons.get_reload(), "Reopen closed tab".into(), "Ctrl Shift T", "reopen-tab".into()),
         ];
         if on_page {
             list.push((icons.get_star(), "Bookmark this page".into(), "Ctrl D", "bookmark".into()));
+            list.push((icons.get_pin(), "Pin or unpin this site".into(), "Ctrl Alt P", "pin".into()));
             list.push((icons.get_copy(), "Copy page address".into(), "Ctrl Alt C", "copy-address".into()));
             list.push((icons.get_search(), "Find in page".into(), "Ctrl F", "find".into()));
             list.push((icons.get_shield(), "Pause or resume Shield on this site".into(), "", "toggle-shield".into()));
-            for (i, (name, _)) in SPACES.iter().enumerate().filter(|(i, _)| *i != s.space) {
+            for (i, name) in s.spaces.iter().map(|sp| &sp.name).enumerate().filter(|(i, _)| *i != s.space) {
                 list.push((icons.get_layers(), format!("Move this tab to the {name} Space"), "", format!("move-to-{i}")));
             }
         }

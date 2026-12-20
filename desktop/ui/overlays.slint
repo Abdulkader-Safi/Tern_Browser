@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { Icons, IconSource } from "icons.slint";
 import { Browser, Overlay, Hit, Download } from "browser.slint";
 import { Settings } from "settings-data.slint";
-import { Label, SmallLabel, Eyebrow, Icon, IconButton, Press, Kbd, Favicon, LinkText, Toggle, Divider, Panel, MenuItem, Button, ButtonKind } from "components.slint";
+import { Label, SmallLabel, Eyebrow, Icon, IconButton, Press, Kbd, Favicon, LinkText, Toggle, Divider, Panel, MenuItem, Button, ButtonKind, Field } from "components.slint";
 
 component Hint inherits HorizontalLayout {
     in property <string> keys;
@@ -60,7 +60,7 @@ component HitRow inherits VerticalLayout {
                 Kbd { keys: hit.keys != "" ? hit.keys : "Enter"; }
             }
         }
-        press := Press { radius: 10px; label: hit.before + hit.found + hit.after; clicked => { Browser.accept(root.index, false); } }
+        press := Press { radius: 10px; label: hit.before + hit.found + hit.after; clicked => { Browser.accept(root.index, self.modified); } menu(x, y) => { Browser.menu("hit", root.index, x, y); } }
     }
 }
 
@@ -122,7 +122,7 @@ export component CommandBar inherits Rectangle {
                                 return accept;
                             }
                             if (event.text == Key.Escape) {
-                                Browser.overlay = Overlay.none;
+                                if (Browser.page-menu.open) { Browser.choose-page-menu(-1); } else { Browser.overlay = Overlay.none; }
                                 return accept;
                             }
                             reject
@@ -404,6 +404,12 @@ export component DownloadsPanel inherits Panel {
     }
 }
 
+component Gap inherits VerticalLayout {
+    padding-top: 5px;
+    padding-bottom: 5px;
+    Divider { }
+}
+
 export component MenuPanel inherits Panel {
     width: 240px;
     height: column.preferred-height;
@@ -415,7 +421,13 @@ export component MenuPanel inherits Panel {
         MenuItem { text: "Zoom in"; clicked => { Browser.command("zoom-in"); } }
         MenuItem { text: "Zoom out"; clicked => { Browser.command("zoom-out"); } }
         MenuItem { text: "Actual size"; clicked => { Browser.command("zoom-reset"); } }
+        MenuItem { text: "Print"; clicked => { Browser.overlay = Overlay.none; Browser.command("print"); } }
+        Gap { }
+        MenuItem { text: "Bookmarks"; clicked => { Browser.command("bookmarks"); } }
+        MenuItem { text: "History"; clicked => { Browser.command("history"); } }
         MenuItem { text: "Downloads"; clicked => { Browser.overlay = Overlay.downloads; } }
+        MenuItem { text: "Reopen closed tab"; clicked => { Browser.overlay = Overlay.none; Browser.command("reopen-tab"); } }
+        Gap { }
         if Browser.dev-tools: MenuItem { text: "Developer tools"; clicked => { Browser.overlay = Overlay.none; Browser.command("dev-tools"); } }
         MenuItem { text: "Settings"; clicked => { Browser.open-settings(""); } }
     }
@@ -427,11 +439,44 @@ export component SpacesPanel inherits Panel {
     border-radius: 12px;
     column := VerticalLayout {
         padding: 6px;
-        for space[i] in Browser.spaces: MenuItem {
-            text: space.name;
-            checked: i == Browser.space;
-            clicked => { Browser.overlay = Overlay.none; Browser.select-space(i); }
+        for space[i] in Browser.spaces: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: pick.has-hover || more.has-hover ? Theme.bg-hover : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 36px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: space.tint; }
+                }
+                Label { text: space.name; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    width: 14px;
+                    if i == Browser.space: Icon { icon: Icons.check; size: 14px; }
+                }
+            }
+            pick := Press {
+                radius: 6px;
+                label: space.name;
+                clicked => { Browser.overlay = Overlay.none; Browser.select-space(i); }
+                menu(x, y) => { Browser.menu("space", i, x, y); }
+            }
+            Rectangle {
+                x: parent.width - 32px;
+                width: 32px;
+                Icon { icon: Icons.more; size: 16px; tint: more.has-hover ? Theme.text-primary : Theme.text-muted; }
+                more := Press {
+                    radius: 6px;
+                    label: "Edit or delete " + space.name;
+                    clicked => { Browser.menu("space", i, self.absolute-position.x, self.absolute-position.y + 30px); }
+                }
+            }
         }
+        Gap { }
+        MenuItem { text: "New Space"; clicked => { Browser.command("new-space"); } }
     }
 }
 
@@ -468,14 +513,93 @@ export component FindBar inherits Panel {
     }
 }
 
-// The page's right-click menu.
+// Every right-click menu. An empty item is a line.
 export component PageMenuPanel inherits Panel {
-    width: 240px;
+    width: 270px;
     height: column.preferred-height;
     border-radius: 12px;
     column := VerticalLayout {
         padding: 6px;
-        for item[i] in Browser.page-menu.items: MenuItem { text: item; clicked => { Browser.choose-page-menu(i); } }
+        for item[i] in Browser.page-menu.items: VerticalLayout {
+            if item == "": Gap { }
+            if item != "": MenuItem { text: item; clicked => { Browser.choose-page-menu(i); } }
+        }
+    }
+}
+
+export component DialogPanel inherits Rectangle {
+    private property <int> tint: Browser.dialog.color;
+    private property <string> name: Browser.dialog.name;
+    private property <string> url: Browser.dialog.url;
+    function finish() { Browser.finish-dialog(root.name, root.url, root.tint); }
+    function cancel() { Browser.dialog.open = false; }
+    background: #12121752;
+    TouchArea { clicked => { root.cancel(); } scroll-event(event) => { accept } }
+    keys := FocusScope {
+        focus-on-click: false;
+        init => { self.focus(); }
+        // Nothing else gets keys while this is open, except Tab, which moves between the fields.
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) { return reject; }
+            if (event.text == Key.Escape) { root.cancel(); }
+            if (event.text == Key.Return) { root.finish(); }
+            accept
+        }
+        Panel {
+            width: min(420px, root.width - 40px);
+            height: column.preferred-height;
+            column := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                VerticalLayout {
+                    spacing: 4px;
+                    Label { text: Browser.dialog.title; font-size: 16px; lh: 24px; font-weight: 600; }
+                    if Browser.dialog.text != "": Label { text: Browser.dialog.text; color: Theme.text-secondary; wrap: word-wrap; }
+                }
+                if Browser.dialog.has-name: VerticalLayout {
+                    spacing: 6px;
+                    SmallLabel { text: "Name"; }
+                    Field {
+                        label: "Name";
+                        text <=> root.name;
+                        init => { self.focus-all(); }
+                        accepted => { root.finish(); }
+                        cancelled => { root.cancel(); }
+                    }
+                }
+                if Browser.dialog.has-url: VerticalLayout {
+                    spacing: 6px;
+                    SmallLabel { text: "Address"; }
+                    Field {
+                        label: "Address";
+                        text <=> root.url;
+                        accepted => { root.finish(); }
+                        cancelled => { root.cancel(); }
+                    }
+                }
+                if Browser.dialog.has-color: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    for swatch[i] in Browser.space-colors: Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 15px;
+                        border-width: i == root.tint ? 2px : 0px;
+                        border-color: Theme.text-primary;
+                        Rectangle { width: 20px; height: 20px; border-radius: 10px; background: swatch; }
+                        Press { radius: 15px; label: "Color " + (i + 1); clicked => { root.tint = i; } }
+                    }
+                }
+                if Browser.dialog.error != "": SmallLabel { text: Browser.dialog.error; color: Theme.status-danger; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if Browser.dialog.remove != "": Button { text: Browser.dialog.remove; kind: ButtonKind.danger; clicked => { Browser.remove-dialog(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Cancel"; clicked => { root.cancel(); } }
+                    Button { text: Browser.dialog.ok; kind: Browser.dialog.danger ? ButtonKind.danger : ButtonKind.primary; clicked => { root.finish(); } }
+                }
+            }
+        }
     }
 }
 

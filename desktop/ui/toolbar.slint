@@ -70,8 +70,9 @@ component AddressBar inherits Rectangle {
                 height: 16px;
                 Icon { icon: Icons.star; tint: Browser.current.bookmarked ? Theme.accent-default : Theme.text-muted; }
                 Press {
-                    label: Browser.current.bookmarked ? "Remove bookmark" : "Bookmark this page";
+                    label: Browser.current.bookmarked ? "Edit bookmark" : "Bookmark this page";
                     clicked => { Browser.toggle-bookmark(); }
+                    menu(x, y) => { Browser.menu("star", 0, x, y); }
                 }
             }
         }
@@ -151,7 +152,21 @@ component StripTab inherits Rectangle {
     height: 34px;
     border-radius: 9px;
     background: active ? Theme.bg-surface : press.has-hover ? Theme.bg-hover : transparent;
-    press := Press { radius: 9px; label: tab.title; clicked => { Browser.select-tab(root.index); } }
+    private property <int> steps: round(press.drag-x / (root.width + 4px));
+    press := Press {
+        radius: 9px;
+        label: tab.title;
+        clicked => { Browser.select-tab(root.index); }
+        middle-clicked => { Browser.close-tab(root.index); }
+        menu(x, y) => { Browser.menu("tab", root.index, x, y); }
+        dropped(x, y) => { if (root.steps != 0) { Browser.move-tab(root.index, root.index + root.steps); } }
+    }
+    // Where the tab lands when it is let go.
+    if steps != 0: Rectangle {
+        x: root.steps * (root.width + 4px) + (root.steps > 0 ? root.width + 1px : -3px);
+        width: 2px;
+        background: Theme.accent-default;
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 8px;
@@ -174,7 +189,7 @@ component StripTab inherits Rectangle {
     Rectangle {
         x: parent.width - 28px;
         width: 28px;
-        close := Press { label: "Close " + tab.title; clicked => { Browser.close-tab(root.index); } }
+        close := Press { label: "Close " + tab.title; clicked => { Browser.close-tab(root.index); } menu(x, y) => { Browser.menu("tab", root.index, x, y); } }
     }
 }
 
@@ -198,7 +213,7 @@ export component TabStrip inherits Rectangle {
                 border-radius: 8px;
                 background: Theme.bg-hover;
                 Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Browser.spaces[Browser.space].tint; }
-                Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } }
+                Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } menu(x, y) => { Browser.menu("space", Browser.space, x, y); } }
             }
         }
         for tab[i] in Browser.tabs: StripTab { tab: tab; index: i; }

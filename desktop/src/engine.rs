@@ -25,7 +25,8 @@ pub type TabId = i32;
 pub enum Event {
     ContextReady(usize),
     Created(TabId, Browser),
-    Closed,
+    /// With Chromium's number for the browser, because a tab can get a new one.
+    Closed(TabId, i32),
     Paint(TabId, Pixels),
     Popup(TabId, Pixels),
     PopupRect(TabId, Option<[f32; 4]>),
@@ -42,13 +43,30 @@ pub enum Event {
     Found(TabId, Option<i32>),
     Failed { tab: TabId, reason: String, url: String },
     Cursor(i32),
+    /// The page had no use for Command B (Ctrl B).
+    UnusedKey(TabId),
     Open { from: TabId, url: String, background: bool },
+    /// A page opened a window that can talk to it, like "Sign in with". Its browser arrives in `Created`.
+    OpenWindow { from: TabId, tab: TabId, view: Arc<View>, background: bool },
     Blocked(TabId, Kind),
     Download(Download),
     Evaluated { tab: TabId, id: i32, value: serde_json::Value },
     Ask { tab: TabId, origin: String, what: Vec<&'static str>, request: u64 },
-    Menu { tab: TabId, x: f32, y: f32, items: Vec<(i32, String)> },
+    Menu(Menu),
     Fullscreen(TabId, bool),
+}
+
+/// What was under the pointer on a right click. Empty text means there was none.
+pub struct Menu {
+    pub tab: TabId,
+    pub x: f32,
+    pub y: f32,
+    pub link: String,
+    pub image: String,
+    pub selection: String,
+    pub editable: bool,
+    /// Chromium's own commands, like Copy.
+    pub items: Vec<(i32, String)>,
 }
 
 pub struct Download {
@@ -134,7 +152,7 @@ pub fn stop(open: usize) {
     let closed = Rc::new(Cell::new(0));
     let counter = closed.clone();
     SINK.set(Some(Rc::new(move |event| {
-        if matches!(event, Event::Closed) {
+        if matches!(event, Event::Closed(..)) {
             counter.set(counter.get() + 1);
         }
     })));
@@ -222,10 +240,16 @@ wrap_browser_process_handler! {
 
 // ---- Spaces ----
 
+pub fn space_folder(profile: &Path, space: usize) -> PathBuf {
+    profile.join(format!("chromium/space-{space}"))
+}
+
 /// Cookies, logins and cache for one Space. Ready once `ContextReady` arrives.
 pub fn create_context(profile: &Path, space: usize) -> Option<RequestContext> {
     let settings = RequestContextSettings {
-        cache_path: path_string(&profile.join(format!("chromium/space-{space}"))),
+        cache_path: path_string(&space_folder(profile, space)),
+        // Many sites log people out with the browser unless these are kept too.
+        persist_session_cookies: 1,
         ..Default::default()
     };
     request_context_create_context(Some(&settings), Some(&mut ContextHandler::new(space)))
@@ -268,18 +292,23 @@ pub fn set_pref(manager: &impl ImplPreferenceManager, name: &str, pref: Pref) {
 
 /// Size and scale of the area a page is drawn in. Shared with its render handler.
 pub struct View {
-    size: Cell<(f32, f32)>,
-    scale: Cell<f32>,
+    size: Mutex<(f32, f32)>,
+    scale: Mutex<f32>,
 }
 
 impl View {
     pub fn new(size: (f32, f32), scale: f32) -> Arc<Self> {
-        Arc::new(Self { size: Cell::new(size), scale: Cell::new(scale) })
+        Arc::new(Self { size: Mutex::new(size), scale: Mutex::new(scale) })
     }
 
     /// Returns true if something changed.
     pub fn set(&self, size: (f32, f32), scale: f32) -> bool {
-        self.size.replace(size) != size || self.scale.replace(scale) != scale
+        let resized = std::mem::replace(&mut *self.size.lock().unwrap(), size) != size;
+        std::mem::replace(&mut *self.scale.lock().unwrap(), scale) != scale || resized
+    }
+
+    fn get(&self) -> ((f32, f32), f32) {
+        (*self.size.lock().unwrap(), *self.scale.lock().unwrap())
     }
 }
 
@@ -294,23 +323,36 @@ fn page_of(tab: TabId) -> String {
     PAGES.lock().unwrap().as_ref().and_then(|p| p.get(&tab).cloned()).unwrap_or_default()
 }
 
-/// Opens a page. The browser arrives later, in `Event::Created`.
-pub fn create_browser(tab: TabId, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
-    #[allow(clippy::arc_with_non_send_sync)]
-    let mut client = TernClient::new(
-        RenderEvents::new(tab, view),
+/// A number no other tab has.
+pub fn next_tab() -> TabId {
+    thread_local!(static NEXT: Cell<TabId> = const { Cell::new(0) });
+    NEXT.set(NEXT.get() + 1);
+    NEXT.get()
+}
+
+fn new_client(tab: TabId, view: Arc<View>) -> Client {
+    TernClient::new(
+        RenderEvents::new(tab, view.clone()),
         LoadEvents::new(tab),
         DisplayEvents::new(tab),
         FindEvents::new(tab),
-        LifeEvents::new(tab),
-        Requests::new(Resources::new(tab)),
+        LifeEvents::new(tab, view),
+        Requests::new(tab, Resources::new(tab)),
         DownloadEvents::new(),
         Permissions::new(tab),
         Menus::new(tab),
-    );
+        Keys::new(tab),
+    )
+}
+
+fn page_settings() -> BrowserSettings {
+    BrowserSettings { windowless_frame_rate: 60, background_color: 0xFFFF_FFFF, ..Default::default() }
+}
+
+/// Opens a page. The browser arrives later, in `Event::Created`.
+pub fn create_browser(tab: TabId, url: &str, view: Arc<View>, context: &mut RequestContext, parent: sys::cef_window_handle_t) {
     let window = WindowInfo::default().set_as_windowless(parent);
-    let settings = BrowserSettings { windowless_frame_rate: 60, background_color: 0xFFFF_FFFF, ..Default::default() };
-    browser_host_create_browser(Some(&window), Some(&mut client), Some(&url.into()), Some(&settings), None, Some(context));
+    browser_host_create_browser(Some(&window), Some(&mut new_client(tab, view)), Some(&url.into()), Some(&page_settings()), None, Some(context));
 }
 
 pub fn with_host(browser: &Browser, f: impl FnOnce(BrowserHost)) {
@@ -368,6 +410,7 @@ wrap_client! {
         download: DownloadHandler,
         permission: PermissionHandler,
         menu: ContextMenuHandler,
+        keys: KeyboardHandler,
     }
 
     impl Client {
@@ -380,6 +423,7 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(self.keys.clone()) }
     }
 }
 
@@ -401,14 +445,14 @@ wrap_render_handler! {
     impl RenderHandler {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(rect) = rect {
-                let (width, height) = self.view.size.get();
+                let (width, height) = self.view.get().0;
                 *rect = Rect { x: 0, y: 0, width: (width as i32).max(1), height: (height as i32).max(1) };
             }
         }
 
         fn screen_info(&self, browser: Option<&mut Browser>, info: Option<&mut ScreenInfo>) -> c_int {
             let Some(info) = info else { return 0 };
-            info.device_scale_factor = self.view.scale.get();
+            info.device_scale_factor = self.view.get().1;
             info.depth = 24;
             info.depth_per_component = 8;
             self.view_rect(browser, Some(&mut info.rect));
@@ -553,12 +597,11 @@ wrap_download_image_callback! {
 wrap_life_span_handler! {
     struct LifeEvents {
         tab: TabId,
+        view: Arc<View>,
     }
 
     impl LifeSpanHandler {
-        // ponytail: a pop-up becomes a normal tab, so the page that opened it loses its
-        // link to it. Some "sign in with" windows need that link. Return 0 with a new
-        // client here to keep it.
+        // The new page becomes a tab. It keeps its link to this one, which "Sign in with" needs.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -569,18 +612,27 @@ wrap_life_span_handler! {
             disposition: WindowOpenDisposition,
             user_gesture: c_int,
             _features: Option<&PopupFeatures>,
-            _window: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            window: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra: Option<&mut Option<DictionaryValue>>,
             _no_javascript: Option<&mut c_int>,
         ) -> c_int {
             let url = text(url);
             // Pages may not open tabs on their own, only in answer to a click.
-            if user_gesture == 1 && shield::is_web(&url) {
-                send(Event::Open { from: self.tab, url, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
-            }
-            1
+            // An empty page or a `blob:` belongs to the page that opens it.
+            let allowed = shield::is_web(&url) || url.is_empty() || url == "about:blank" || url.starts_with("blob:http");
+            let (true, true, Some(window), Some(client), Some(settings)) = (user_gesture == 1, allowed, window, client, settings) else { return 1 };
+            let (tab, view) = (next_tab(), {
+                let (size, scale) = self.view.get();
+                View::new(size, scale)
+            });
+            let parent = window.parent_view;
+            *window = WindowInfo::default().set_as_windowless(parent.cast());
+            *client = Some(new_client(tab, view.clone()));
+            *settings = page_settings();
+            send(Event::OpenWindow { from: self.tab, tab, view, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
+            0
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -589,18 +641,28 @@ wrap_life_span_handler! {
             }
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            send(Event::Closed);
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            send(Event::Closed(self.tab, browser.map_or(0, |b| b.identifier())));
         }
     }
 }
 
 wrap_request_handler! {
     struct Requests {
+        tab: TabId,
         resources: ResourceRequestHandler,
     }
 
     impl RequestHandler {
+        // Middle click, or a click with Command, Ctrl or Shift held.
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, url: Option<&CefString>, disposition: WindowOpenDisposition, user_gesture: c_int) -> c_int {
+            let url = text(url);
+            if user_gesture == 1 && shield::is_web(&url) {
+                send(Event::Open { from: self.tab, url, background: disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB });
+            }
+            1
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -817,13 +879,40 @@ wrap_context_menu_handler! {
                 .filter(|(_, label)| !label.is_empty())
                 .collect();
             MENU.set(Some(callback.clone()));
-            send(Event::Menu { tab: self.tab, x: params.xcoord() as f32, y: params.ycoord() as f32, items });
+            let text = |s: CefStringUserfree| CefString::from(&s).to_string();
+            send(Event::Menu(Menu {
+                tab: self.tab,
+                x: params.xcoord() as f32,
+                y: params.ycoord() as f32,
+                link: text(params.link_url()),
+                image: if params.media_type() == ContextMenuMediaType::IMAGE { text(params.source_url()) } else { String::new() },
+                selection: text(params.selection_text()),
+                editable: params.is_editable() == 1,
+                items,
+            }));
             1
         }
     }
 }
 
 // ---- Input ----
+
+wrap_keyboard_handler! {
+    struct Keys {
+        tab: TabId,
+    }
+
+    impl KeyboardHandler {
+        // Runs after the page had its turn, and only if it did not handle the key.
+        fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: *mut u8) -> c_int {
+            let bold = event.is_some_and(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.windows_key_code == 'B' as i32 && e.modifiers & input::SHORTCUT != 0);
+            if bold {
+                send(Event::UnusedKey(self.tab));
+            }
+            bold as _
+        }
+    }
+}
 
 pub mod input {
     use super::*;
@@ -836,6 +925,8 @@ pub mod input {
     const LEFT_BUTTON: u32 = 1 << 4;
     const COMMAND: u32 = 1 << 7;
     const REPEAT: u32 = 1 << 13;
+    /// Command on a Mac, Ctrl elsewhere.
+    pub const SHORTCUT: u32 = if cfg!(target_os = "macos") { COMMAND } else { CONTROL };
 
     /// Slint's "control" is the Command key on a Mac, and "meta" is Control.
     pub fn flags(m: &KeyboardModifiers) -> u32 {

@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Browser, Overlay, SidebarMode, Tab } from "browser.slint";
+import { Browser, Overlay, SidebarMode, Tab, Site } from "browser.slint";
 import { Label, SmallLabel, Icon, IconButton, Press, Kbd, Favicon, LinkText } from "components.slint";
 
 component SpaceDot inherits Rectangle {
@@ -19,7 +19,10 @@ component SpaceDot inherits Rectangle {
         background: root.tint;
         opacity: root.index == Browser.space ? 1 : 0.6;
     }
-    press := Press { label: root.name + " Space"; clicked => { Browser.select-space(root.index); } }
+    press := Press { label: root.name + " Space"; clicked => {
+            // The minimized sidebar only has room for this dot, so it opens the list.
+            if (Browser.sidebar == SidebarMode.mini) { Browser.toggle-overlay(Overlay.spaces); } else { Browser.select-space(root.index); }
+        } menu(x, y) => { Browser.menu("space", root.index, x, y); } }
 }
 
 component SidebarTab inherits Rectangle {
@@ -33,7 +36,20 @@ component SidebarTab inherits Rectangle {
     drop-shadow-offset-y: active ? 1px : 0px;
     drop-shadow-blur: active ? 2px : 0px;
     drop-shadow-color: active ? #00000014 : transparent;
-    press := Press { label: tab.title; clicked => { Browser.select-tab(root.index); } }
+    private property <int> steps: round(press.drag-y / (root.height + 2px));
+    press := Press {
+        label: tab.title;
+        clicked => { Browser.select-tab(root.index); }
+        middle-clicked => { Browser.close-tab(root.index); }
+        menu(x, y) => { Browser.menu("tab", root.index, x, y); }
+        dropped(x, y) => { if (root.steps != 0) { Browser.move-tab(root.index, root.index + root.steps); } }
+    }
+    // Where the tab lands when it is let go.
+    if steps != 0: Rectangle {
+        y: root.steps * (root.height + 2px) + (root.steps > 0 ? root.height : -2px);
+        height: 2px;
+        background: Theme.accent-default;
+    }
     if mini: Favicon { letter: tab.letter; tint: tab.tint; picture: tab.icon; }
     if !mini: HorizontalLayout {
         padding-left: 10px;
@@ -73,6 +89,7 @@ component SidebarTab inherits Rectangle {
             label: "Close " + tab.title;
             enabled: !root.mini;
             clicked => { Browser.close-tab(root.index); }
+            menu(x, y) => { Browser.menu("tab", root.index, x, y); }
         }
     }
 }
@@ -134,16 +151,31 @@ export component Sidebar inherits Rectangle {
         }
         if !mini: HorizontalLayout {
             spacing: 6px;
-            for site[i] in Browser.pinned: Rectangle {
-                visible: i < 4;
-                preferred-width: i < 4 ? 50px : 0px;
-                max-width: i < 4 ? 10000px : 0px;
-                horizontal-stretch: i < 4 ? 1 : 0;
+            // The Start page shows all of them.
+            for i in min(Browser.pinned.length, 4): Rectangle {
+                private property <Site> site: Browser.pinned[i];
+                preferred-width: 50px;
+                horizontal-stretch: 1;
                 height: 44px;
                 border-radius: 10px;
                 background: pin.has-hover ? Theme.line-default : Theme.bg-hover;
                 Favicon { letter: site.letter; tint: site.tint; picture: site.picture; size: 20px; }
-                pin := Press { radius: 10px; label: site.name; enabled: i < 4; clicked => { Browser.open-url(site.url); } }
+                pin := Press {
+                    radius: 10px;
+                    label: site.name;
+                    clicked => { Browser.open(site.url, self.modified); }
+                    middle-clicked => { Browser.open-behind(site.url); }
+                    menu(x, y) => { Browser.menu("pin", i, x, y); }
+                }
+            }
+            if Browser.pinned.length < 4: Rectangle {
+                height: 44px;
+                preferred-width: 50px;
+                horizontal-stretch: 1;
+                border-radius: 10px;
+                background: add-pin.has-hover ? Theme.bg-hover : transparent;
+                Icon { icon: Icons.plus; tint: Theme.text-muted; }
+                add-pin := Press { radius: 10px; label: "Pin a site"; clicked => { Browser.command("add-pin"); } }
             }
         }
         if !mini: Rectangle {
@@ -163,7 +195,7 @@ export component Sidebar inherits Rectangle {
                 }
                 VerticalLayout { alignment: center; Icon { icon: Icons.chevron-down; size: 14px; tint: Theme.text-muted; } }
             }
-            Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } }
+            Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } menu(x, y) => { Browser.menu("space", Browser.space, x, y); } }
         }
         ScrollView {
             vertical-stretch: 1;
@@ -185,6 +217,16 @@ export component Sidebar inherits Rectangle {
                     add := Press { label: "New tab"; clicked => { Browser.new-tab(); } }
                 }
                 for tab[i] in Browser.tabs: SidebarTab { tab: tab; index: i; mini: root.mini; }
+                // Empty space under the tabs.
+                Rectangle {
+                    height: 60px;
+                    Press {
+                        accessible-role: none;
+                        label: "";
+                        double-clicked => { Browser.new-tab(); }
+                        menu(x, y) => { Browser.menu("tabs", 0, x, y); }
+                    }
+                }
             }
         }
         if !mini && Browser.archived > 0: Rectangle {
@@ -209,7 +251,13 @@ export component Sidebar inherits Rectangle {
         }
         if !mini: HorizontalLayout {
             spacing: 2px;
-            for space[i] in Browser.spaces: SpaceDot { index: i; tint: space.tint; name: space.name; }
+            for space[i] in Browser.spaces: Rectangle {
+                // The rest are in the list above the tabs.
+                private property <bool> fits: i < (Browser.sidebar-width - 80px) / 28px;
+                visible: fits;
+                width: fits ? 26px : 0px;
+                SpaceDot { index: i; tint: space.tint; name: space.name; }
+            }
             Rectangle { horizontal-stretch: 1; }
             IconButton { icon: Icons.download; size: 16px; label: "Downloads"; clicked => { Browser.toggle-overlay(Overlay.downloads); } }
             IconButton { icon: Icons.settings; size: 16px; label: "Settings"; clicked => { Browser.open-settings(""); } }

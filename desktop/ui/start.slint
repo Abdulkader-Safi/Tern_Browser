@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Browser } from "browser.slint";
+import { Browser, Site } from "browser.slint";
 import { Label, SmallLabel, Icon, Press, Kbd, Favicon, LinkText } from "components.slint";
 
 component Card inherits Rectangle {
@@ -22,7 +22,39 @@ component Card inherits Rectangle {
     }
 }
 
+component Tile inherits Rectangle {
+    in property <Site> site;
+    in property <int> index;
+    border-radius: 12px;
+    background: press.has-hover ? Theme.bg-hover : Theme.bg-surface;
+    VerticalLayout {
+        padding: 6px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        HorizontalLayout { alignment: center; Favicon { letter: site.letter; tint: site.tint; picture: site.picture; size: 32px; } }
+        SmallLabel { text: site.name; font-weight: 500; color: Theme.text-secondary; horizontal-alignment: center; overflow: elide; min-width: 0px; }
+    }
+    press := Press {
+        radius: 12px;
+        label: site.name;
+        clicked => { Browser.open(site.url, self.modified); }
+        middle-clicked => { Browser.open-behind(site.url); }
+        menu(x, y) => { Browser.menu("pin", root.index, x, y); }
+    }
+}
+
+component AddTile inherits Rectangle {
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line-default;
+    background: press.has-hover ? Theme.bg-hover : transparent;
+    Icon { icon: Icons.plus; size: 20px; tint: Theme.text-muted; }
+    press := Press { radius: 12px; label: "Pin a site"; clicked => { Browser.command("add-pin"); } }
+}
+
 export component StartPage inherits Rectangle {
+    private property <int> per-row: root.width < 640px ? 4 : 8;
     background: Theme.bg-canvas;
     ScrollView {
         content-width: self.width;
@@ -67,22 +99,20 @@ export component StartPage inherits Rectangle {
                         }
                         Press { radius: 14px; label: "Search"; mouse-cursor: text; clicked => { Browser.open-command(""); } }
                     }
-                    if Browser.show-pinned: HorizontalLayout {
+                    if Browser.show-pinned: VerticalLayout {
                         spacing: 12px;
-                        for site in Browser.pinned: Rectangle {
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            height: 82px;
-                            border-radius: 12px;
-                            background: press.has-hover ? Theme.bg-hover : Theme.bg-surface;
-                            VerticalLayout {
-                                padding-top: 14px;
-                                padding-bottom: 12px;
-                                spacing: 8px;
-                                HorizontalLayout { alignment: center; Favicon { letter: site.letter; tint: site.tint; picture: site.picture; size: 32px; } }
-                                SmallLabel { text: site.name; font-weight: 500; color: Theme.text-secondary; horizontal-alignment: center; }
+                        // One more than the sites, for the plus.
+                        for row in floor(Browser.pinned.length / root.per-row) + 1: HorizontalLayout {
+                            spacing: 12px;
+                            for column in root.per-row: Rectangle {
+                                private property <int> i: row * root.per-row + column;
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                height: 82px;
+                                if i < Browser.pinned.length: Tile { site: Browser.pinned[i]; index: i; }
+                                if i == Browser.pinned.length: AddTile { }
                             }
-                            press := Press { radius: 12px; label: site.name; clicked => { Browser.open-url(site.url); } }
                         }
                     }
                     if Browser.show-reading || Browser.show-devices: HorizontalLayout {
@@ -115,7 +145,7 @@ export component StartPage inherits Rectangle {
                                         }
                                     }
                                 }
-                                Press { label: item.title; clicked => { Browser.open-url(item.url); } }
+                                Press { label: item.title; clicked => { Browser.open(item.url, self.modified); } middle-clicked => { Browser.open-behind(item.url); } }
                             }
                         }
                         if Browser.show-devices: Card {

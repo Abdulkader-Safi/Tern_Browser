@@ -8,6 +8,7 @@ use std::{
 };
 
 const HISTORY_LIMIT: usize = 5000;
+const FIRST_SPACES: [(&str, u32); 3] = [("Personal", 0xff5a36), ("Work", 0x2563eb), ("Study", 0x12a150)];
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Page {
@@ -20,8 +21,22 @@ pub struct Page {
     pub progress: f32,
 }
 
+/// A site on the Start page and at the top of the sidebar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub name: String,
+    pub url: String,
+    /// Color of the letter shown until the icon arrives.
+    pub tint: u32,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SavedSpace {
+    pub name: String,
+    pub tint: u32,
+    /// Number of the folder with its cookies and logins.
+    pub folder: usize,
     pub tabs: Vec<Page>,
     pub active: usize,
 }
@@ -40,6 +55,10 @@ pub struct Store {
     pub settings: BTreeMap<String, i32>,
     pub spaces: Vec<SavedSpace>,
     pub space: usize,
+    /// Folders of deleted Spaces. Chromium holds on to them until Tern quits.
+    pub trash: Vec<usize>,
+    /// `None` until the first save, so new profiles get the standard sites.
+    pub pinned: Option<Vec<Pin>>,
     /// Oldest first.
     pub history: Vec<Page>,
     pub bookmarks: Vec<Page>,
@@ -74,13 +93,23 @@ pub fn profile_dir() -> PathBuf {
 impl Store {
     pub fn load(profile: &Path) -> Self {
         let path = profile.join("state.json");
-        let Ok(text) = std::fs::read(&path) else { return Self::default() };
-        serde_json::from_slice(&text).unwrap_or_else(|e| {
-            // Keep the damaged file so nothing is lost when we write a new one.
-            eprintln!("state.json is damaged ({e}), starting fresh");
-            let _ = std::fs::rename(&path, profile.join("state.damaged.json"));
-            Self::default()
-        })
+        let mut store = match std::fs::read(&path) {
+            Err(_) => Self::default(),
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
+                // Keep the damaged file so nothing is lost when we write a new one.
+                eprintln!("state.json is damaged ({e}), starting fresh");
+                let _ = std::fs::rename(&path, profile.join("state.damaged.json"));
+                Self::default()
+            }),
+        };
+        // New profiles have no Spaces, and files from before they could be edited have no names.
+        if store.spaces.iter().all(|s| s.name.is_empty()) {
+            store.spaces.resize_with(FIRST_SPACES.len(), Default::default);
+            for (i, (space, (name, tint))) in store.spaces.iter_mut().zip(FIRST_SPACES).enumerate() {
+                (space.name, space.tint, space.folder) = (name.into(), tint, i);
+            }
+        }
+        store
     }
 
     pub fn save(&self, profile: &Path) -> std::io::Result<()> {
@@ -160,6 +189,20 @@ mod tests {
         std::fs::write(dir.join("state.json"), "{oops").unwrap();
         assert!(Store::load(&dir).history.is_empty());
         assert!(dir.join("state.damaged.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_profiles_get_named_spaces_and_edited_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("tern-spaces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |json: &str| {
+            std::fs::write(dir.join("state.json"), json).unwrap();
+            Store::load(&dir).spaces.iter().map(|s| (s.name.clone(), s.folder, s.tabs.len())).collect::<Vec<_>>()
+        };
+        let old = load(r#"{"spaces":[{"tabs":[],"active":0},{"tabs":[{"url":"https://a/","title":"A","time":1}],"active":0},{"tabs":[],"active":0}]}"#);
+        assert_eq!(old, [("Personal".into(), 0, 0), ("Work".into(), 1, 1), ("Study".into(), 2, 0)]);
+        assert_eq!(load(r#"{"spaces":[{"name":"Clients","folder":4}]}"#), [("Clients".into(), 4, 0)]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

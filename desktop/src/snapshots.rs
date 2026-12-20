@@ -80,14 +80,22 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
         "move" => send(WindowEvent::PointerMoved { position: at() }),
         "down" => send(WindowEvent::PointerPressed { position: at(), button: PointerEventButton::Left }),
         "up" => send(WindowEvent::PointerReleased { position: at(), button: PointerEventButton::Left }),
-        "click" | "right-click" => {
-            let button = if name == "click" { PointerEventButton::Left } else { PointerEventButton::Right };
+        "click" | "right-click" | "middle-click" => {
+            let button = match name { "click" => PointerEventButton::Left, "middle-click" => PointerEventButton::Middle, _ => PointerEventButton::Right };
             send(WindowEvent::PointerMoved { position: at() });
             send(WindowEvent::PointerPressed { position: at(), button });
             send(WindowEvent::PointerReleased { position: at(), button });
         }
         "scroll" => send(WindowEvent::PointerScrolled { position: at(), delta_x: 0.0, delta_y: numbers[2] }),
         "type" => rest.chars().for_each(|c| press(SharedString::from(c))),
+        // `hold Control` and later `release Control`, for clicks with a key held.
+        "hold" => send(WindowEvent::KeyPressed { text: Key::Control.into() }),
+        "release" => send(WindowEvent::KeyReleased { text: Key::Control.into() }),
+        // Chooses a line of the open right-click menu by its text.
+        "choose" => {
+            let at = ui.get_page_menu().items.iter().position(|item| item == rest);
+            ui.invoke_choose_page_menu(at.unwrap_or_else(|| panic!("not in the menu: {rest}")) as i32);
+        }
         // For example `keys Control Shift s`.
         "keys" => {
             let held: Vec<SharedString> = rest
@@ -102,6 +110,8 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
                     "Left" => Key::LeftArrow.into(),
                     "Down" => Key::DownArrow.into(),
                     "Tab" => Key::Tab.into(),
+                    "Meta" => Key::Meta.into(),
+                    "Right" => Key::RightArrow.into(),
                     other => other.into(),
                 })
                 .collect();

@@ -38,8 +38,38 @@ export component Icon inherits Image {
 export component Press inherits TouchArea {
     in property <length> radius: 8px;
     in property <string> label;
+    // True while `clicked` runs if Command (Ctrl on Windows and Linux) was held.
+    out property <bool> modified;
+    // How far the pointer has dragged this, and 0 when it is not being dragged.
+    out property <length> drag-x;
+    out property <length> drag-y;
+    callback menu(x: length, y: length);
+    callback middle-clicked;
+    callback dropped(x: length, y: length);
     width: 100%;
     height: 100%;
+    moved => {
+        if (self.pressed) {
+            drag-x = self.mouse-x - self.pressed-x;
+            drag-y = self.mouse-y - self.pressed-y;
+        }
+    }
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            modified = event.modifiers.control;
+        }
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.middle) { middle-clicked(); }
+        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && (drag-x != 0 || drag-y != 0)) {
+            dropped(drag-x, drag-y);
+        }
+        if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+            drag-x = 0;
+            drag-y = 0;
+        }
+    }
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { self.clicked(); }
@@ -49,6 +79,7 @@ export component Press inherits TouchArea {
         focus-on-click: false;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
+                modified = event.modifiers.control;
                 root.clicked();
                 return accept;
             }
@@ -70,6 +101,7 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback clicked;
+    callback menu(x: length, y: length);
     width: size + 12px;
     height: size + 12px;
     border-radius: 8px;
@@ -84,6 +116,7 @@ export component IconButton inherits Rectangle {
         label: root.label;
         enabled: root.enabled;
         clicked => { root.clicked(); }
+        menu(x, y) => { root.menu(x, y); }
     }
 }
 
@@ -242,6 +275,39 @@ export component Radio inherits Rectangle {
 export component Divider inherits Rectangle {
     height: 1px;
     background: Theme.line-default;
+}
+
+export component Field inherits Rectangle {
+    in property <string> label;
+    in-out property <string> text <=> input.text;
+    callback accepted;
+    callback cancelled;
+    public function focus-all() { input.focus(); input.select-all(); }
+    height: 38px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.focus-default : Theme.line-strong;
+    background: Theme.bg-surface;
+    clip: true;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        input := TextInput {
+            font-family: "Geist";
+            font-size: 14px;
+            color: Theme.text-primary;
+            selection-background-color: Theme.focus-soft;
+            selection-foreground-color: Theme.text-primary;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-label: root.label;
+            key-pressed(event) => {
+                if (event.text == Key.Return) { root.accepted(); return accept; }
+                if (event.text == Key.Escape) { root.cancelled(); return accept; }
+                reject
+            }
+        }
+    }
 }
 
 // Surface that floats above the page.

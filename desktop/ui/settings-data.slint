@@ -82,10 +82,8 @@ export global Settings {
                 { kind: RowKind.toggle, key: "hover-preview", title: "Show a preview when I hover a tab", index: 1 },
                 { kind: RowKind.toggle, key: "group-site", title: "Group tabs from the same site when there are more than 5" },
             ] },
+            // The Spaces themselves are added in settings.rs.
             { title: "SPACES", rows: [
-                { kind: RowKind.ghost, key: "space-0", title: "Personal", desc: "Default Space", value: "Open", swatch: #ff5a36 },
-                { kind: RowKind.ghost, key: "space-1", title: "Work", desc: "Own cookies and logins", value: "Open", swatch: #2563eb },
-                { kind: RowKind.ghost, key: "space-2", title: "Study", desc: "Own cookies and logins", value: "Open", swatch: #12a150 },
                 { kind: RowKind.toggle, key: "space-cookies", title: "Give each Space its own cookies and logins", desc: "Stay signed in to a work account and a personal account at the same time.", index: 1 },
             ] },
         ] },
@@ -262,25 +260,47 @@ export global Settings {
             ] },
         ] },
         { name: "Keyboard shortcuts", slug: "keyboard-shortcuts", intro: "Every shortcut Tern knows.", icon: Icons.keyboard, sections: [
-            { title: "NAVIGATION", rows: [
-                { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" },
+            { title: "TABS", rows: [
                 { kind: RowKind.kbd, title: "New tab", value: "Ctrl T" },
-                { kind: RowKind.kbd, title: "Minimize the sidebar", value: "Ctrl Shift M" },
                 { kind: RowKind.kbd, title: "Close tab", value: "Ctrl W" },
                 { kind: RowKind.kbd, title: "Reopen closed tab", value: "Ctrl Shift T" },
+                { kind: RowKind.kbd, title: "Next tab", value: "Ctrl Shift ]" },
+                { kind: RowKind.kbd, title: "Previous tab", value: "Ctrl Shift [" },
+                { kind: RowKind.kbd, title: "Next and previous tab, the other way", value: "Control Tab" },
                 { kind: RowKind.kbd, title: "Switch Space", value: "Ctrl 1-9" },
-                { kind: RowKind.kbd, title: "Find in page", value: "Ctrl F" },
+                { kind: RowKind.kbd, title: "Pin or unpin this site", value: "Ctrl Alt P" },
             ] },
-            { title: "LAYOUT", rows: [
+            { title: "PAGE", rows: [
+                { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" },
+                { kind: RowKind.kbd, title: "Edit the address", value: "Ctrl L" },
+                { kind: RowKind.kbd, title: "Back", value: "Ctrl [" },
+                { kind: RowKind.kbd, title: "Forward", value: "Ctrl ]" },
+                { kind: RowKind.kbd, title: "Reload", value: "Ctrl R" },
+                { kind: RowKind.kbd, title: "Reload without the cache", value: "Ctrl Shift R" },
+                { kind: RowKind.kbd, title: "Find in page", value: "Ctrl F" },
+                { kind: RowKind.kbd, title: "Next match", value: "Ctrl G" },
+                { kind: RowKind.kbd, title: "Previous match", value: "Ctrl Shift G" },
+                { kind: RowKind.kbd, title: "Zoom in, zoom out, actual size", value: "Ctrl + - 0" },
+                { kind: RowKind.kbd, title: "Bookmark this page", value: "Ctrl D" },
+                { kind: RowKind.kbd, title: "Copy page address", value: "Ctrl Alt C" },
+                { kind: RowKind.kbd, title: "Print", value: "Ctrl P" },
+            ] },
+            { title: "WINDOW", rows: [
+                { kind: RowKind.kbd, title: "Minimize or expand the sidebar", value: "Ctrl B" },
                 { kind: RowKind.kbd, title: "Show or hide the sidebar", value: "Ctrl Shift S" },
                 { kind: RowKind.kbd, title: "Split view", value: "Ctrl Shift \\" },
+                { kind: RowKind.kbd, title: "Full screen", value: "Ctrl Shift F" },
+                { kind: RowKind.kbd, title: "Minimize the window", value: "Ctrl M" },
                 { kind: RowKind.kbd, title: "Reader view", value: "Ctrl Alt R", planned: true },
-                { kind: RowKind.kbd, title: "Pin or unpin tab", value: "Ctrl Alt P", planned: true },
-            ] },
-            { title: "OTHER", rows: [
-                { kind: RowKind.kbd, title: "Copy page address", value: "Ctrl Alt C" },
                 { kind: RowKind.kbd, title: "New private window", value: "Ctrl Shift N", planned: true },
+            ] },
+            { title: "OPEN", rows: [
+                { kind: RowKind.kbd, title: "Bookmarks", value: "Ctrl Alt B" },
+                { kind: RowKind.kbd, title: "History", value: "Ctrl Y" },
                 { kind: RowKind.kbd, title: "Downloads", value: "Ctrl J" },
+                { kind: RowKind.kbd, title: "Settings", value: "Ctrl ," },
+                { kind: RowKind.kbd, title: "Page source", value: "Ctrl U" },
+                { kind: RowKind.kbd, title: "Developer tools", value: "Ctrl Alt I" },
                 { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A", planned: true },
             ] },
         ] },
@@ -299,7 +319,7 @@ export global Settings {
             ] },
             { title: "RESET", rows: [
                 { kind: RowKind.danger, key: "reset-settings", title: "Reset settings", desc: "Restores defaults. Bookmarks, history and passwords stay.", value: "Reset" },
-                { kind: RowKind.danger, key: "delete-data", title: "Delete all browsing data", desc: "Removes history, cookies, passwords and Spaces from this device.", value: "Delete" },
+                { kind: RowKind.danger, key: "delete-data", title: "Delete all browsing data", desc: "Removes history, bookmarks, cookies and open tabs from this device.", value: "Delete" },
             ] },
         ] },
         { name: "About Tern", slug: "about-tern", intro: "Version, engine and help.", icon: Icons.info, sections: [
