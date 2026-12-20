@@ -33,6 +33,8 @@ const PINNED: [(&str, &str, u32, &[u8]); 7] = [
 ];
 const TILE_COLORS: [u32; 8] = [0xe5484d, 0x2563eb, 0x0e7c66, 0x7c3aed, 0xb45309, 0x0f766e, 0xbe185d, 0x4a4f5c];
 const SPACE_COLORS: [u32; 8] = [0xff5a36, 0x2563eb, 0x12a150, 0x8b5cf6, 0xf59e0b, 0xdb2777, 0x0f766e, 0x7c8291];
+/// How long a message at the bottom stays.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -187,7 +189,7 @@ pub struct State {
     click: (f32, f32, u64, i32),
     insecure_hosts: HashSet<String>,
     /// A dangerous button that was pressed once and waits for a second press.
-    armed: String,
+    armed: (String, std::time::Instant),
     started: std::time::Instant,
 }
 
@@ -717,7 +719,7 @@ impl App {
             history_rows: Vec::new(),
             click: (0.0, 0.0, 0, 0),
             insecure_hosts: HashSet::new(),
-            armed: String::new(),
+            armed: (String::new(), std::time::Instant::now()),
             started: std::time::Instant::now(),
             store,
         };
@@ -1381,7 +1383,7 @@ impl App {
     fn notice(&self, text: &str) {
         self.window.unwrap().global::<Ui>().set_notice(text.into());
         let (window, text) = (self.window.clone(), SharedString::from(text));
-        Timer::single_shot(Duration::from_secs(5), move || {
+        Timer::single_shot(NOTICE_TIME, move || {
             if let Some(w) = window.upgrade()
                 && w.global::<Ui>().get_notice() == text
             {
@@ -1902,10 +1904,14 @@ impl App {
 
     fn setting_button(&self, key: &str) {
         let dangerous = matches!(key, "clear-data" | "reset-settings" | "delete-data");
-        if dangerous && self.with(|_, s| std::mem::replace(&mut s.armed, key.into()) != key) {
-            return self.notice("Press the button again to confirm");
+        if dangerous {
+            let (before, at) = self.with(|_, s| std::mem::replace(&mut s.armed, (key.into(), std::time::Instant::now())));
+            // Only while the notice that asks for it is on screen.
+            if before != key || at.elapsed() > NOTICE_TIME {
+                return self.notice("Press the button again to confirm");
+            }
         }
-        self.with(|_, s| s.armed.clear());
+        self.with(|_, s| s.armed.0.clear());
         match key {
             "import" => self.import(0),
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
