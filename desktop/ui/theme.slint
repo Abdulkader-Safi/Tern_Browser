@@ -1,8 +1,16 @@
 // Mirrors ../../design/tokens.json. Change both together.
 import { Palette } from "std-widgets.slint";
+import "fonts/Geist-Regular.ttf";
+import "fonts/Geist-Medium.ttf";
+import "fonts/Geist-SemiBold.ttf";
+import "fonts/JetBrainsMono-Regular.ttf";
 
 export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // 0 follows the system, 1 is light, 2 is dark.
+    in-out property <int> mode: 0;
+    in-out property <int> accent: 0;
+    out property <[color]> accents: [accent-coral, #2563eb, #12a150, #8b5cf6, #4a4f5c];
+    out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
     out property <color> bg-canvas: dark ? #0f1115 : #f7f6f2;
     out property <color> bg-surface: dark ? #181b21 : #ffffff;
     out property <color> bg-sunken: dark ? #13151a : #efeee9;
@@ -14,7 +22,8 @@ export global Theme {
     out property <color> text-on-accent: dark ? #ffffff : #ffffff;
     out property <color> line-default: dark ? #2a2e37 : #e2e0da;
     out property <color> line-strong: dark ? #3a3f4a : #cfccc4;
-    out property <color> accent-default: dark ? #ff6e4d : #ff5a36;
+    out property <color> accent-coral: dark ? #ff6e4d : #ff5a36;
+    out property <color> accent-default: accents[accent];
     out property <color> accent-soft: dark ? #3a1f18 : #ffe6df;
     out property <color> focus-default: dark ? #6b9bff : #2563eb;
     out property <color> focus-soft: dark ? #1a2440 : #e3ebff;

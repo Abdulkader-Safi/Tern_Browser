@@ -1,0 +1,64 @@
+// Figma keeps icon strokes at 1.75px at every size, so each icon has three files:
+// 16 (14 to 16px), 18 and 20 (20px and up), with the stroke pre-scaled.
+export struct IconSource { s: image, m: image, l: image }
+
+export global Icons {
+    out property <IconSource> accessibility: { s: @image-url("icons/16/accessibility.svg"), m: @image-url("icons/18/accessibility.svg"), l: @image-url("icons/20/accessibility.svg") };
+    out property <IconSource> archive: { s: @image-url("icons/16/archive.svg"), m: @image-url("icons/18/archive.svg"), l: @image-url("icons/20/archive.svg") };
+    out property <IconSource> arrow-right: { s: @image-url("icons/16/arrow-right.svg"), m: @image-url("icons/18/arrow-right.svg"), l: @image-url("icons/20/arrow-right.svg") };
+    out property <IconSource> battery: { s: @image-url("icons/16/battery.svg"), m: @image-url("icons/18/battery.svg"), l: @image-url("icons/20/battery.svg") };
+    out property <IconSource> bell: { s: @image-url("icons/16/bell.svg"), m: @image-url("icons/18/bell.svg"), l: @image-url("icons/20/bell.svg") };
+    out property <IconSource> blocks: { s: @image-url("icons/16/blocks.svg"), m: @image-url("icons/18/blocks.svg"), l: @image-url("icons/20/blocks.svg") };
+    out property <IconSource> bookmark: { s: @image-url("icons/16/bookmark.svg"), m: @image-url("icons/18/bookmark.svg"), l: @image-url("icons/20/bookmark.svg") };
+    out property <IconSource> camera: { s: @image-url("icons/16/camera.svg"), m: @image-url("icons/18/camera.svg"), l: @image-url("icons/20/camera.svg") };
+    out property <IconSource> check: { s: @image-url("icons/16/check.svg"), m: @image-url("icons/18/check.svg"), l: @image-url("icons/20/check.svg") };
+    out property <IconSource> chevron-down: { s: @image-url("icons/16/chevron-down.svg"), m: @image-url("icons/18/chevron-down.svg"), l: @image-url("icons/20/chevron-down.svg") };
+    out property <IconSource> chevron-left: { s: @image-url("icons/16/chevron-left.svg"), m: @image-url("icons/18/chevron-left.svg"), l: @image-url("icons/20/chevron-left.svg") };
+    out property <IconSource> chevron-right: { s: @image-url("icons/16/chevron-right.svg"), m: @image-url("icons/18/chevron-right.svg"), l: @image-url("icons/20/chevron-right.svg") };
+    out property <IconSource> clock: { s: @image-url("icons/16/clock.svg"), m: @image-url("icons/18/clock.svg"), l: @image-url("icons/20/clock.svg") };
+    out property <IconSource> command: { s: @image-url("icons/16/command.svg"), m: @image-url("icons/18/command.svg"), l: @image-url("icons/20/command.svg") };
+    out property <IconSource> contrast: { s: @image-url("icons/16/contrast.svg"), m: @image-url("icons/18/contrast.svg"), l: @image-url("icons/20/contrast.svg") };
+    out property <IconSource> copy: { s: @image-url("icons/16/copy.svg"), m: @image-url("icons/18/copy.svg"), l: @image-url("icons/20/copy.svg") };
+    out property <IconSource> download: { s: @image-url("icons/16/download.svg"), m: @image-url("icons/18/download.svg"), l: @image-url("icons/20/download.svg") };
+    out property <IconSource> eye-off: { s: @image-url("icons/16/eye-off.svg"), m: @image-url("icons/18/eye-off.svg"), l: @image-url("icons/20/eye-off.svg") };
+    out property <IconSource> folder: { s: @image-url("icons/16/folder.svg"), m: @image-url("icons/18/folder.svg"), l: @image-url("icons/20/folder.svg") };
+    out property <IconSource> globe: { s: @image-url("icons/16/globe.svg"), m: @image-url("icons/18/globe.svg"), l: @image-url("icons/20/globe.svg") };
+    out property <IconSource> grid: { s: @image-url("icons/16/grid.svg"), m: @image-url("icons/18/grid.svg"), l: @image-url("icons/20/grid.svg") };
+    out property <IconSource> home: { s: @image-url("icons/16/home.svg"), m: @image-url("icons/18/home.svg"), l: @image-url("icons/20/home.svg") };
+    out property <IconSource> info: { s: @image-url("icons/16/info.svg"), m: @image-url("icons/18/info.svg"), l: @image-url("icons/20/info.svg") };
+    out property <IconSource> key: { s: @image-url("icons/16/key.svg"), m: @image-url("icons/18/key.svg"), l: @image-url("icons/20/key.svg") };
+    out property <IconSource> keyboard: { s: @image-url("icons/16/keyboard.svg"), m: @image-url("icons/18/keyboard.svg"), l: @image-url("icons/20/keyboard.svg") };
+    out property <IconSource> languages: { s: @image-url("icons/16/languages.svg"), m: @image-url("icons/18/languages.svg"), l: @image-url("icons/20/languages.svg") };
+    out property <IconSource> layers: { s: @image-url("icons/16/layers.svg"), m: @image-url("icons/18/layers.svg"), l: @image-url("icons/20/layers.svg") };
+    out property <IconSource> list: { s: @image-url("icons/16/list.svg"), m: @image-url("icons/18/list.svg"), l: @image-url("icons/20/list.svg") };
+    out property <IconSource> lock: { s: @image-url("icons/16/lock.svg"), m: @image-url("icons/18/lock.svg"), l: @image-url("icons/20/lock.svg") };
+    out property <IconSource> map-pin: { s: @image-url("icons/16/map-pin.svg"), m: @image-url("icons/18/map-pin.svg"), l: @image-url("icons/20/map-pin.svg") };
+    out property <IconSource> mic: { s: @image-url("icons/16/mic.svg"), m: @image-url("icons/18/mic.svg"), l: @image-url("icons/20/mic.svg") };
+    out property <IconSource> monitor: { s: @image-url("icons/16/monitor.svg"), m: @image-url("icons/18/monitor.svg"), l: @image-url("icons/20/monitor.svg") };
+    out property <IconSource> moon: { s: @image-url("icons/16/moon.svg"), m: @image-url("icons/18/moon.svg"), l: @image-url("icons/20/moon.svg") };
+    out property <IconSource> more: { s: @image-url("icons/16/more.svg"), m: @image-url("icons/18/more.svg"), l: @image-url("icons/20/more.svg") };
+    out property <IconSource> pause: { s: @image-url("icons/16/pause.svg"), m: @image-url("icons/18/pause.svg"), l: @image-url("icons/20/pause.svg") };
+    out property <IconSource> phone: { s: @image-url("icons/16/phone.svg"), m: @image-url("icons/18/phone.svg"), l: @image-url("icons/20/phone.svg") };
+    out property <IconSource> pin: { s: @image-url("icons/16/pin.svg"), m: @image-url("icons/18/pin.svg"), l: @image-url("icons/20/pin.svg") };
+    out property <IconSource> pip: { s: @image-url("icons/16/pip.svg"), m: @image-url("icons/18/pip.svg"), l: @image-url("icons/20/pip.svg") };
+    out property <IconSource> play: { s: @image-url("icons/16/play.svg"), m: @image-url("icons/18/play.svg"), l: @image-url("icons/20/play.svg") };
+    out property <IconSource> plus: { s: @image-url("icons/16/plus.svg"), m: @image-url("icons/18/plus.svg"), l: @image-url("icons/20/plus.svg") };
+    out property <IconSource> reader: { s: @image-url("icons/16/reader.svg"), m: @image-url("icons/18/reader.svg"), l: @image-url("icons/20/reader.svg") };
+    out property <IconSource> reload: { s: @image-url("icons/16/reload.svg"), m: @image-url("icons/18/reload.svg"), l: @image-url("icons/20/reload.svg") };
+    out property <IconSource> search: { s: @image-url("icons/16/search.svg"), m: @image-url("icons/18/search.svg"), l: @image-url("icons/20/search.svg") };
+    out property <IconSource> settings: { s: @image-url("icons/16/settings.svg"), m: @image-url("icons/18/settings.svg"), l: @image-url("icons/20/settings.svg") };
+    out property <IconSource> share: { s: @image-url("icons/16/share.svg"), m: @image-url("icons/18/share.svg"), l: @image-url("icons/20/share.svg") };
+    out property <IconSource> shield: { s: @image-url("icons/16/shield.svg"), m: @image-url("icons/18/shield.svg"), l: @image-url("icons/20/shield.svg") };
+    out property <IconSource> sidebar: { s: @image-url("icons/16/sidebar.svg"), m: @image-url("icons/18/sidebar.svg"), l: @image-url("icons/20/sidebar.svg") };
+    out property <IconSource> sparkle: { s: @image-url("icons/16/sparkle.svg"), m: @image-url("icons/18/sparkle.svg"), l: @image-url("icons/20/sparkle.svg") };
+    out property <IconSource> split: { s: @image-url("icons/16/split.svg"), m: @image-url("icons/18/split.svg"), l: @image-url("icons/20/split.svg") };
+    out property <IconSource> star: { s: @image-url("icons/16/star.svg"), m: @image-url("icons/18/star.svg"), l: @image-url("icons/20/star.svg") };
+    out property <IconSource> sync: { s: @image-url("icons/16/sync.svg"), m: @image-url("icons/18/sync.svg"), l: @image-url("icons/20/sync.svg") };
+    out property <IconSource> terminal: { s: @image-url("icons/16/terminal.svg"), m: @image-url("icons/18/terminal.svg"), l: @image-url("icons/20/terminal.svg") };
+    out property <IconSource> trash: { s: @image-url("icons/16/trash.svg"), m: @image-url("icons/18/trash.svg"), l: @image-url("icons/20/trash.svg") };
+    out property <IconSource> type: { s: @image-url("icons/16/type.svg"), m: @image-url("icons/18/type.svg"), l: @image-url("icons/20/type.svg") };
+    out property <IconSource> user: { s: @image-url("icons/16/user.svg"), m: @image-url("icons/18/user.svg"), l: @image-url("icons/20/user.svg") };
+    out property <IconSource> volume: { s: @image-url("icons/16/volume.svg"), m: @image-url("icons/18/volume.svg"), l: @image-url("icons/20/volume.svg") };
+    out property <IconSource> x: { s: @image-url("icons/16/x.svg"), m: @image-url("icons/18/x.svg"), l: @image-url("icons/20/x.svg") };
+    out property <IconSource> zap: { s: @image-url("icons/16/zap.svg"), m: @image-url("icons/18/zap.svg"), l: @image-url("icons/20/zap.svg") };
+}
