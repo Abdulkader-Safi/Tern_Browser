@@ -960,6 +960,8 @@ impl App {
                     let text = self.with(|_, s| s.find_text.clone());
                     return self.find(&text, true);
                 };
+                // The place is in points of the screen, and the page counts in its own.
+                let y = y as f64 / self.with(|_, s| s.tab(tab).map_or(1.0, |t| t.zoom));
                 let script = format!("if ({y} < 0 || {y} > innerHeight - 40) scrollBy({{top: {y} - innerHeight / 3, behavior: 'instant'}})");
                 return self.with_page(|b| engine::evaluate(tab, b, 0, &script));
             }
