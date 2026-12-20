@@ -95,6 +95,18 @@ pub fn order_out(view: *mut std::ffi::c_void) {
     }
 }
 
+/// Chromium draws the title of a dialog under the title bar, which hides it unless it is
+/// see-through. Only dialogs of Chromium have a bar like that.
+pub fn clear_title_bars() {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        if !window.titlebarAppearsTransparent() && window.class().name() == c"NativeWidgetMacNSWindow" && window.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullSizeContentView) {
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(objc2_app_kit::NSWindowTitleVisibility::Hidden);
+        }
+    }
+}
+
 /// What the key going down now types when Option is not held.
 pub fn key_without_option() -> Option<char> {
     let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);

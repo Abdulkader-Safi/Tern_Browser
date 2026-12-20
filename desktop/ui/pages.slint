@@ -21,17 +21,17 @@ export component WebView inherits Rectangle {
     changed height => { Browser.resized(pane, self.width, self.height); }
     init => { Browser.resized(pane, self.width, self.height); if (pane == 2 || (Browser.overlay == Overlay.none && !Browser.find-open)) { keys.focus(); } }
 
-    Image {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
+    // Pixel for pixel. Stretched, or between two pixels, text gets soft.
+    page := Image {
+        x: round(root.absolute-position.x / 1phx) * 1phx - root.absolute-position.x;
+        y: round(root.absolute-position.y / 1phx) * 1phx - root.absolute-position.y;
+        width: frame.page.width * 1phx;
+        height: frame.page.height * 1phx;
         source: frame.page;
-        image-fit: fill;
     }
     if frame.popup.width > 0: Image {
-        x: frame.popup-x;
-        y: frame.popup-y;
+        x: page.x + frame.popup-x;
+        y: page.y + frame.popup-y;
         width: frame.popup-width;
         height: frame.popup-height;
         source: frame.popup;

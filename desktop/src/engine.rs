@@ -215,6 +215,8 @@ fn pump() {
     schedule(33);
     do_message_loop_work();
     extensions::hide_parked();
+    #[cfg(target_os = "macos")]
+    crate::mac::clear_title_bars();
     PUMPING.set(false);
     // A dialog of the system runs its own loop in there, and can use up the timer that was set.
     if !PUMP.with(Timer::running) {
@@ -582,7 +584,7 @@ wrap_render_handler! {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(rect) = rect {
                 let (width, height) = self.view.get().0;
-                *rect = Rect { x: 0, y: 0, width: (width as i32).max(1), height: (height as i32).max(1) };
+                *rect = Rect { x: 0, y: 0, width: (width.ceil() as i32).max(1), height: (height.ceil() as i32).max(1) };
             }
         }
 
