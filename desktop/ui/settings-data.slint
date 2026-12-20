@@ -1,0 +1,317 @@
+import { Icons, IconSource } from "icons.slint";
+
+export enum RowKind { toggle, select, segmented, accent, radio, primary, secondary, ghost, danger, info, kbd }
+
+// `index` is the chosen option, or 0/1 for a toggle. `key` names the saved value.
+export struct SettingRow {
+    kind: RowKind,
+    key: string,
+    title: string,
+    desc: string,
+    value: string,
+    options: [string],
+    index: int,
+    swatch: color,
+    icon: IconSource,
+}
+
+export struct SettingSection { title: string, rows: [SettingRow] }
+
+export struct SettingPage {
+    name: string,
+    slug: string,
+    intro: string,
+    icon: IconSource,
+    sections: [SettingSection],
+}
+
+export global Settings {
+    in-out property <int> page: 0;
+    callback changed(key: string, index: int);
+    callback action(key: string);
+    pure callback matches(page: SettingPage, query: string) -> bool;
+
+    in-out property <[SettingPage]> pages: [
+        { name: "General", slug: "general", intro: "Startup, default browser, imports and updates.", icon: Icons.settings, sections: [
+            { title: "DEFAULT BROWSER", rows: [
+                { kind: RowKind.primary, key: "make-default", title: "Default browser", desc: "Links you open from other apps go to your current default browser.", value: "Make default" },
+            ] },
+            { title: "WHEN TERN STARTS", rows: [
+                { kind: RowKind.radio, key: "startup", title: "Continue where you left off", desc: "Reopens your Spaces and tabs.", value: "0" },
+                { kind: RowKind.radio, key: "startup", title: "Open the Start page", value: "1" },
+            ] },
+            { title: "START PAGE", rows: [
+                { kind: RowKind.toggle, key: "start-pinned", title: "Show pinned sites", index: 1 },
+                { kind: RowKind.toggle, key: "start-continue", title: "Show Continue reading", index: 1 },
+                { kind: RowKind.toggle, key: "start-devices", title: "Show tabs from your other devices", index: 1 },
+                { kind: RowKind.toggle, key: "start-report", title: "Show the weekly Shield report", index: 1 },
+            ] },
+            { title: "IMPORT AND UPDATES", rows: [
+                { kind: RowKind.secondary, key: "import", title: "Import from another browser", desc: "Bookmarks, passwords, history and open tabs from Chrome, Safari, Edge or Firefox.", value: "Import" },
+                { kind: RowKind.toggle, key: "auto-update", title: "Update Tern automatically", desc: "Updates install when you restart. Security fixes can install in the background.", index: 1 },
+                { kind: RowKind.toggle, key: "confirm-close", title: "Ask before closing a window with several tabs", index: 1 },
+            ] },
+        ] },
+        { name: "Appearance", slug: "appearance", intro: "How Tern looks and where things sit.", icon: Icons.contrast, sections: [
+            { title: "THEME", rows: [
+                { kind: RowKind.segmented, key: "theme", title: "Theme", desc: "Dark mode also darkens the Start page and Tern menus. Sites decide their own colors.", options: ["System", "Light", "Dark"] },
+                { kind: RowKind.accent, key: "accent", title: "Accent color", desc: "Used for focus, highlights and the active Space." },
+            ] },
+            { title: "LAYOUT", rows: [
+                { kind: RowKind.segmented, key: "tab-layout", title: "Tab layout", desc: "Vertical tabs fit long titles and many tabs. Horizontal tabs feel like a classic browser.", options: ["Vertical sidebar", "Horizontal tabs"] },
+                { kind: RowKind.select, key: "sidebar-side", title: "Sidebar position", options: ["Left", "Right"] },
+                { kind: RowKind.toggle, key: "compact", title: "Compact mode", desc: "Smaller tabs and toolbar, more room for pages." },
+                { kind: RowKind.toggle, key: "full-address", title: "Show the full web address", desc: "Show https and the full path in the address bar." },
+                { kind: RowKind.select, key: "bookmarks-bar", title: "Show bookmarks bar", options: ["On the Start page only", "Always", "Never"] },
+            ] },
+            { title: "PAGES", rows: [
+                { kind: RowKind.select, key: "zoom", title: "Default page zoom", options: ["75%", "90%", "100%", "110%", "125%", "150%"], index: 2 },
+                { kind: RowKind.select, key: "font-size", title: "Page font size", options: ["Small", "Medium (recommended)", "Large", "Very large"], index: 1 },
+            ] },
+        ] },
+        { name: "Tabs and Spaces", slug: "tabs-spaces", intro: "Keep tabs tidy and split your browsing into Spaces.", icon: Icons.layers, sections: [
+            { title: "TIDY TABS", rows: [
+                { kind: RowKind.select, key: "archive-after", title: "Archive tabs I have not used for", desc: "Archived tabs stay searchable from the command bar for 30 days. Pinned tabs are never archived.", options: ["1 hour", "12 hours", "24 hours", "7 days", "Never"], index: 1 },
+                { kind: RowKind.toggle, key: "keep-media", title: "Keep tabs playing audio or video open", index: 1 },
+            ] },
+            { title: "TAB BEHAVIOR", rows: [
+                { kind: RowKind.select, key: "new-tab-position", title: "Open new tabs", options: ["Next to the current tab", "At the end"] },
+                { kind: RowKind.select, key: "after-close", title: "When I close a tab, go to", options: ["The tab I used last", "The next tab"] },
+                { kind: RowKind.toggle, key: "hover-preview", title: "Show a preview when I hover a tab", index: 1 },
+                { kind: RowKind.toggle, key: "group-site", title: "Group tabs from the same site when there are more than 5" },
+            ] },
+            { title: "SPACES", rows: [
+                { kind: RowKind.ghost, key: "space-0", title: "Personal", desc: "Default Space", value: "Open", swatch: #ff5a36 },
+                { kind: RowKind.ghost, key: "space-1", title: "Work", desc: "Own cookies and logins", value: "Open", swatch: #2563eb },
+                { kind: RowKind.ghost, key: "space-2", title: "Study", desc: "Own cookies and logins", value: "Open", swatch: #12a150 },
+                { kind: RowKind.toggle, key: "space-cookies", title: "Give each Space its own cookies and logins", desc: "Stay signed in to a work account and a personal account at the same time.", index: 1 },
+            ] },
+        ] },
+        { name: "Search and command bar", slug: "search-command-bar", intro: "One bar for the web, your tabs, history, bookmarks and settings.", icon: Icons.search, sections: [
+            { title: "SEARCH ENGINE", rows: [
+                { kind: RowKind.select, key: "search-engine", title: "Search engine", desc: "Used in the address bar and the command bar. You picked this when you set up Tern.", options: ["Google", "DuckDuckGo", "Bing", "Ecosia"] },
+                { kind: RowKind.secondary, key: "site-search", title: "Site search shortcuts", desc: "Type a shortcut and a space to search a site directly, for example yt for YouTube.", value: "Manage" },
+            ] },
+            { title: "SHOW IN RESULTS", rows: [
+                { kind: RowKind.toggle, key: "result-tabs", title: "Open tabs", index: 1 },
+                { kind: RowKind.toggle, key: "result-history", title: "History", index: 1 },
+                { kind: RowKind.toggle, key: "result-bookmarks", title: "Bookmarks", index: 1 },
+                { kind: RowKind.toggle, key: "result-actions", title: "Actions and settings", desc: "For example \"split view\" or \"clear cookies for this site\".", index: 1 },
+                { kind: RowKind.toggle, key: "result-calculator", title: "Calculator and unit conversions", index: 1 },
+                { kind: RowKind.toggle, key: "result-suggest", title: "Suggestions from your search engine", desc: "What you type is sent to the search engine as you type.", index: 1 },
+            ] },
+            { title: "SHORTCUT", rows: [ { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" } ] },
+        ] },
+        { name: "Privacy and Shield", slug: "privacy-shield", intro: "Shield blocks trackers, ads and cookie banners on every site.", icon: Icons.shield, sections: [
+            { title: "SHIELD", rows: [
+                { kind: RowKind.segmented, key: "shield-level", title: "Shield level", desc: "Standard blocks trackers and ads without breaking sites. Strict also blocks third-party scripts and may break some pages.", options: ["Standard", "Strict", "Off"] },
+            ] },
+            { title: "WHAT SHIELD BLOCKS", rows: [
+                { kind: RowKind.toggle, key: "block-ads", title: "Trackers and ads", index: 1 },
+                { kind: RowKind.toggle, key: "block-fingerprint", title: "Fingerprinting scripts", desc: "Scripts that identify your device without cookies.", index: 1 },
+                { kind: RowKind.toggle, key: "block-banners", title: "Cookie banners", desc: "Tern rejects optional cookies for you and hides the banner.", index: 1 },
+                { kind: RowKind.toggle, key: "block-miners", title: "Cryptominers", index: 1 },
+                { kind: RowKind.toggle, key: "strip-tracking", title: "Tracking codes in links", desc: "Removes codes such as utm and fbclid when you open or copy a link.", index: 1 },
+            ] },
+            { title: "COOKIES AND SITE DATA", rows: [
+                { kind: RowKind.select, key: "third-party-cookies", title: "Third-party cookies", options: ["Block", "Allow"] },
+                { kind: RowKind.toggle, key: "clear-on-quit", title: "Clear cookies and site data when I quit Tern" },
+                { kind: RowKind.secondary, key: "clear-data", title: "Clear browsing data", desc: "History, cookies, cache and downloads list. Choose a time range.", value: "Clear" },
+            ] },
+            { title: "SECURITY", rows: [
+                { kind: RowKind.toggle, key: "https-only", title: "HTTPS-only mode", desc: "Warns you before opening a page that is not encrypted.", index: 1 },
+                { kind: RowKind.select, key: "secure-dns", title: "Secure DNS", options: ["Automatic", "Off"] },
+                { kind: RowKind.toggle, key: "safe-browsing", title: "Warn me about dangerous sites and downloads", index: 1 },
+                { kind: RowKind.toggle, key: "gpc", title: "Send Global Privacy Control", desc: "Tells sites you do not want your data sold or shared.", index: 1 },
+            ] },
+        ] },
+        { name: "Passwords and autofill", slug: "passwords-autofill", intro: "Passwords, passkeys, addresses and cards, filled for you.", icon: Icons.key, sections: [
+            { title: "PASSWORDS", rows: [
+                { kind: RowKind.secondary, key: "passwords", title: "Saved passwords", desc: "No saved passwords yet.", value: "Open" },
+                { kind: RowKind.toggle, key: "offer-save", title: "Offer to save passwords and passkeys", index: 1 },
+                { kind: RowKind.toggle, key: "auto-signin", title: "Sign in automatically", desc: "Skips the sign-in button when there is only one saved login.", index: 1 },
+                { kind: RowKind.toggle, key: "breach-alerts", title: "Warn me if a saved password shows up in a data breach", index: 1 },
+                { kind: RowKind.select, key: "password-manager", title: "Password manager", desc: "Use Tern, or hand autofill to another manager you already use.", options: ["Tern (built in)", "Another manager"] },
+            ] },
+            { title: "AUTOFILL", rows: [
+                { kind: RowKind.toggle, key: "fill-addresses", title: "Addresses", index: 1 },
+                { kind: RowKind.toggle, key: "fill-cards", title: "Payment cards", desc: "Asks for your fingerprint, face or device password before filling a card.", index: 1 },
+                { kind: RowKind.secondary, key: "export-passwords", title: "Export passwords", desc: "Saves a CSV file. Anyone with the file can read your passwords.", value: "Export" },
+            ] },
+        ] },
+        { name: "Sync and devices", slug: "sync-devices", intro: "Your Spaces, tabs and passwords on every device.", icon: Icons.sync, sections: [
+            { title: "WHAT TO SYNC", rows: [
+                { kind: RowKind.toggle, key: "sync-tabs", title: "Tabs and Spaces", index: 1 },
+                { kind: RowKind.toggle, key: "sync-bookmarks", title: "Bookmarks and reading list", index: 1 },
+                { kind: RowKind.toggle, key: "sync-history", title: "History", index: 1 },
+                { kind: RowKind.toggle, key: "sync-passwords", title: "Passwords and passkeys", index: 1 },
+                { kind: RowKind.toggle, key: "sync-settings", title: "Settings", index: 1 },
+                { kind: RowKind.toggle, key: "sync-extensions", title: "Extensions", desc: "Desktop and Android only." },
+            ] },
+            { title: "ENCRYPTION", rows: [
+                { kind: RowKind.info, title: "End-to-end encrypted", desc: "Only your devices can read your data. Tern cannot, and neither can anyone who breaks into our servers.", value: "Not set up" },
+                { kind: RowKind.secondary, key: "recovery-key", title: "Recovery key", desc: "You need it to sign in on a new device if you lose all your others.", value: "Show" },
+            ] },
+            { title: "YOUR DEVICES", rows: [
+                { kind: RowKind.info, title: "This computer", desc: "This device", icon: Icons.monitor },
+                { kind: RowKind.toggle, key: "send-tabs", title: "Let my devices send tabs to each other", index: 1 },
+            ] },
+        ] },
+        { name: "Downloads", slug: "downloads", intro: "Where files go and what happens after.", icon: Icons.download, sections: [
+            { title: "DOWNLOADS", rows: [
+                { kind: RowKind.select, key: "download-folder", title: "Save files to", options: ["Downloads", "Desktop", "Documents"] },
+                { kind: RowKind.toggle, key: "download-ask", title: "Ask where to save each file" },
+                { kind: RowKind.toggle, key: "download-panel", title: "Open the downloads panel when a download starts", index: 1 },
+                { kind: RowKind.toggle, key: "download-open", title: "Open safe files after downloading", desc: "PDFs and images only." },
+                { kind: RowKind.select, key: "download-clear", title: "Clear the downloads list", options: ["After 30 days", "When I quit Tern", "Never"] },
+                { kind: RowKind.toggle, key: "download-check", title: "Check downloads for malware", index: 1 },
+            ] },
+        ] },
+        { name: "Site permissions", slug: "site-permissions", intro: "What sites can do. Change one site from the Shield panel in the address bar.", icon: Icons.globe, sections: [
+            { title: "DEFAULT FOR ALL SITES", rows: [
+                { kind: RowKind.select, key: "perm-location", title: "Location", options: ["Ask", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-camera", title: "Camera", options: ["Ask", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-microphone", title: "Microphone", options: ["Ask", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-notifications", title: "Notifications", desc: "Requests show as a small icon in the address bar, not a pop-up.", options: ["Ask quietly", "Ask", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-popups", title: "Pop-ups and redirects", options: ["Block", "Allow"] },
+                { kind: RowKind.select, key: "perm-autoplay", title: "Autoplay", options: ["Block audio", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-clipboard", title: "Clipboard", options: ["Ask", "Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-apps", title: "Open apps on this computer", options: ["Ask", "Block"] },
+                { kind: RowKind.select, key: "perm-motion", title: "Motion sensors", options: ["Allow", "Block"] },
+                { kind: RowKind.select, key: "perm-downloads", title: "Several downloads at once", options: ["Ask", "Allow", "Block"] },
+            ] },
+            { title: "EXCEPTIONS", rows: [
+                { kind: RowKind.secondary, key: "site-exceptions", title: "Site exceptions", desc: "No sites have their own permissions.", value: "Manage" },
+            ] },
+        ] },
+        { name: "Extensions", slug: "extensions", intro: "Add features from the Chrome Web Store.", icon: Icons.blocks, sections: [
+            { title: "GET EXTENSIONS", rows: [
+                { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "You can browse the store. Installing extensions is not supported yet.", value: "Open store" },
+            ] },
+            { title: "INSTALLED", rows: [ { kind: RowKind.info, title: "No extensions installed" } ] },
+            { title: "OPTIONS", rows: [
+                { kind: RowKind.toggle, key: "extensions-private", title: "Allow extensions in private windows", desc: "You can still allow single extensions one by one." },
+                { kind: RowKind.toggle, key: "extensions-dev", title: "Developer mode", desc: "Load unpacked extensions from a folder." },
+            ] },
+        ] },
+        { name: "Performance", slug: "performance", intro: "Keep Tern fast and easy on your battery.", icon: Icons.zap, sections: [
+            { title: "MEMORY", rows: [
+                { kind: RowKind.toggle, key: "memory-saver", title: "Memory saver", desc: "Puts tabs to sleep when you have not used them for a while. They reload when you come back.", index: 1 },
+                { kind: RowKind.select, key: "sleep-after", title: "Sleep tabs after", options: ["5 minutes", "30 minutes", "1 hour", "4 hours"], index: 1 },
+                { kind: RowKind.secondary, key: "keep-active", title: "Always keep these sites active", desc: "No sites yet.", value: "Manage" },
+            ] },
+            { title: "BATTERY", rows: [
+                { kind: RowKind.toggle, key: "battery-saver", title: "Battery saver", desc: "Lowers frame rates and pauses background work.", index: 1 },
+                { kind: RowKind.select, key: "battery-when", title: "Turn on battery saver", options: ["Unplugged", "Unplugged and below 20%"], index: 1 },
+            ] },
+            { title: "SPEED", rows: [
+                { kind: RowKind.toggle, key: "preload", title: "Preload pages", desc: "Loads the page you are likely to open next. Uses a little more data.", index: 1 },
+                { kind: RowKind.toggle, key: "hardware-acceleration", title: "Use hardware acceleration", index: 1 },
+                { kind: RowKind.toggle, key: "preview-memory", title: "Show memory use in tab previews" },
+            ] },
+        ] },
+        { name: "Accessibility", slug: "accessibility", intro: "Make pages easier to see, hear and use.", icon: Icons.accessibility, sections: [
+            { title: "SEEING", rows: [
+                { kind: RowKind.select, key: "min-font", title: "Minimum font size", options: ["Off", "12 px", "14 px", "16 px", "18 px"] },
+                { kind: RowKind.select, key: "contrast", title: "Contrast", options: ["Follow system", "High", "Normal"] },
+                { kind: RowKind.select, key: "reduce-motion", title: "Reduce motion", options: ["Follow system", "On", "Off"] },
+                { kind: RowKind.toggle, key: "focus-outlines", title: "Always show focus outlines", desc: "A clear ring around the item that keyboard focus is on." },
+            ] },
+            { title: "LISTENING", rows: [
+                { kind: RowKind.select, key: "voice", title: "Read aloud voice", options: ["Natural, English (UK)", "Natural, English (US)", "Natural, Arabic"] },
+                { kind: RowKind.select, key: "voice-speed", title: "Read aloud speed", options: ["0.8x", "1.0x", "1.2x", "1.5x", "2.0x"], index: 1 },
+                { kind: RowKind.toggle, key: "live-captions", title: "Live captions for audio and video", desc: "Captions are made on this device." },
+            ] },
+            { title: "MOVING AROUND", rows: [
+                { kind: RowKind.toggle, key: "caret-browsing", title: "Move through pages with a text cursor", desc: "Press F7 to turn it on or off." },
+            ] },
+        ] },
+        { name: "Languages and translation", slug: "languages-translation", intro: "Languages you read and how Tern translates.", icon: Icons.languages, sections: [
+            { title: "PREFERRED LANGUAGES", rows: [
+                { kind: RowKind.ghost, key: "language-en", title: "English (UK)", desc: "Used for Tern menus", value: "Move", swatch: #4a4f5c },
+                { kind: RowKind.ghost, key: "language-ar", title: "Arabic", desc: "Pages in Arabic are never offered for translation", value: "Move", swatch: #4a4f5c },
+                { kind: RowKind.secondary, key: "language-add", title: "Add a language", value: "Add" },
+            ] },
+            { title: "TRANSLATION", rows: [
+                { kind: RowKind.toggle, key: "translate-offer", title: "Offer to translate pages in other languages", index: 1 },
+                { kind: RowKind.toggle, key: "translate-local", title: "Translate on this device only", desc: "Pages never leave your computer. Each language pack is about 40 MB.", index: 1 },
+                { kind: RowKind.secondary, key: "translate-never", title: "Never translate these sites", desc: "No sites yet", value: "Manage" },
+            ] },
+            { title: "SPELLING", rows: [
+                { kind: RowKind.toggle, key: "spell-check", title: "Check spelling", index: 1 },
+                { kind: RowKind.select, key: "spell-languages", title: "Spell check languages", options: ["English, Arabic", "English", "Arabic"] },
+            ] },
+        ] },
+        { name: "Assistant", slug: "assistant", intro: "An optional helper for the page you are on. Off until you turn it on.", icon: Icons.sparkle, sections: [
+            { title: "ASSISTANT", rows: [
+                { kind: RowKind.toggle, key: "assistant", title: "Turn on the assistant", desc: "Ask about the page, summarize long articles and compare tabs." },
+                { kind: RowKind.select, key: "assistant-model", title: "Model", desc: "On-device is private and free. A cloud model gives longer answers.", options: ["On-device", "Cloud"] },
+                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A" },
+            ] },
+            { title: "WHAT IT CAN SEE", rows: [
+                { kind: RowKind.toggle, key: "assistant-page", title: "The page I am on, only when I ask", index: 1 },
+                { kind: RowKind.toggle, key: "assistant-tabs", title: "Tabs I mention by name" },
+                { kind: RowKind.toggle, key: "assistant-keep", title: "Keep my conversations", desc: "When off, each chat is deleted when you close it." },
+                { kind: RowKind.info, title: "Use my browsing to train models", desc: "Never. This cannot be turned on.", value: "Never" },
+            ] },
+            { title: "WHERE IT SHOWS UP", rows: [
+                { kind: RowKind.toggle, key: "assistant-reader", title: "Summarize button in reader view", index: 1 },
+                { kind: RowKind.toggle, key: "assistant-suggest", title: "Suggest a summary on pages longer than 10 minutes" },
+            ] },
+        ] },
+        { name: "Keyboard shortcuts", slug: "keyboard-shortcuts", intro: "On a Mac, Ctrl is Cmd and Alt is Option. Click a shortcut to change it.", icon: Icons.keyboard, sections: [
+            { title: "NAVIGATION", rows: [
+                { kind: RowKind.kbd, title: "Open the command bar", value: "Ctrl K" },
+                { kind: RowKind.kbd, title: "New tab", value: "Ctrl T" },
+                { kind: RowKind.kbd, title: "Close tab", value: "Ctrl W" },
+                { kind: RowKind.kbd, title: "Reopen closed tab", value: "Ctrl Shift T" },
+                { kind: RowKind.kbd, title: "Switch Space", value: "Ctrl 1-9" },
+                { kind: RowKind.kbd, title: "Find in page", value: "Ctrl F" },
+            ] },
+            { title: "LAYOUT", rows: [
+                { kind: RowKind.kbd, title: "Show or hide the sidebar", value: "Ctrl Shift S" },
+                { kind: RowKind.kbd, title: "Split view", value: "Ctrl Shift \\" },
+                { kind: RowKind.kbd, title: "Reader view", value: "Ctrl Alt R" },
+                { kind: RowKind.kbd, title: "Pin or unpin tab", value: "Ctrl Alt P" },
+            ] },
+            { title: "OTHER", rows: [
+                { kind: RowKind.kbd, title: "Copy page address", value: "Ctrl Alt C" },
+                { kind: RowKind.kbd, title: "New private window", value: "Ctrl Shift N" },
+                { kind: RowKind.kbd, title: "Downloads", value: "Ctrl J" },
+                { kind: RowKind.kbd, title: "Open the assistant", value: "Ctrl Alt A" },
+            ] },
+        ] },
+        { name: "Advanced", slug: "advanced", intro: "Network, developer tools and resets.", icon: Icons.terminal, sections: [
+            { title: "NETWORK", rows: [
+                { kind: RowKind.select, key: "proxy", title: "Proxy", options: ["Use system settings", "No proxy"] },
+                { kind: RowKind.secondary, key: "certificates", title: "Certificates", value: "Manage" },
+            ] },
+            { title: "DEVELOPERS", rows: [
+                { kind: RowKind.toggle, key: "dev-tools", title: "Show developer tools in the menu", index: 1 },
+                { kind: RowKind.secondary, key: "labs", title: "Tern Labs", desc: "Try features we are still building. They may break.", value: "Open" },
+            ] },
+            { title: "HELP IMPROVE TERN", rows: [
+                { kind: RowKind.toggle, key: "crash-reports", title: "Send crash reports", desc: "Reports never include page content or addresses." },
+                { kind: RowKind.toggle, key: "usage-stats", title: "Send usage statistics", desc: "Anonymous counts of which features are used." },
+            ] },
+            { title: "RESET", rows: [
+                { kind: RowKind.danger, key: "reset-settings", title: "Reset settings", desc: "Restores defaults. Bookmarks, history and passwords stay.", value: "Reset" },
+                { kind: RowKind.danger, key: "delete-data", title: "Delete all browsing data", desc: "Removes history, cookies, passwords and Spaces from this device.", value: "Delete" },
+            ] },
+        ] },
+        { name: "About Tern", slug: "about-tern", intro: "Version, engine and help.", icon: Icons.info, sections: [
+            { title: "DETAILS", rows: [
+                { kind: RowKind.info, key: "version", title: "Version", value: "0.1.0" },
+                { kind: RowKind.info, key: "engine", title: "Engine", value: "Chromium" },
+                { kind: RowKind.info, title: "Channel", value: "Development" },
+            ] },
+            { title: "HELP", rows: [
+                { kind: RowKind.secondary, key: "release-notes", title: "Release notes", value: "Open" },
+                { kind: RowKind.secondary, key: "help", title: "Help center", value: "Open" },
+                { kind: RowKind.secondary, key: "feedback", title: "Send feedback", value: "Send" },
+                { kind: RowKind.secondary, key: "privacy-notice", title: "Privacy notice", value: "Open" },
+                { kind: RowKind.secondary, key: "licenses", title: "Open source licenses", value: "Open" },
+            ] },
+        ] },
+    ];
+}

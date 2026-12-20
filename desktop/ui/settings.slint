@@ -1,0 +1,290 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Settings, SettingRow, SettingSection, SettingPage, RowKind } from "settings-data.slint";
+import { Label, SmallLabel, Eyebrow, Icon, Press, Toggle, Button, ButtonKind, Kbd, Radio, Divider, Select, Segmented } from "components.slint";
+
+component AccentPicker inherits HorizontalLayout {
+    in property <int> index;
+    callback selected(int);
+    spacing: 10px;
+    for swatch[i] in Theme.accents: Rectangle {
+        width: i == root.index ? 30px : 22px;
+        height: 30px;
+        border-radius: 15px;
+        border-width: i == root.index ? 2px : 0px;
+        border-color: Theme.text-primary;
+        Rectangle {
+            width: i == root.index ? 18px : 22px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: swatch;
+        }
+        Press { radius: 15px; label: "Accent " + (i + 1); clicked => { root.selected(i); } }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <SettingRow> entry;
+    callback changed(int);
+    callback action;
+
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 16px;
+
+        if entry.kind == RowKind.radio: VerticalLayout {
+            alignment: center;
+            Radio { on: entry.index == entry.value.to-float(); }
+        }
+        if entry.swatch.alpha > 0: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 32px; height: 32px; border-radius: 8px; background: entry.swatch; }
+        }
+        if entry.icon.m.width > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.bg-sunken;
+                Icon { icon: entry.icon; size: 18px; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Label { text: entry.title; font-weight: 500; wrap: word-wrap; }
+            if entry.desc != "": HorizontalLayout {
+                alignment: start;
+                SmallLabel { text: entry.desc; wrap: word-wrap; width: min(440px, self.preferred-width); }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            if entry.kind == RowKind.toggle: Toggle {
+                on: entry.index == 1;
+                label: entry.title;
+                toggled => { root.changed(1 - entry.index); }
+            }
+            if entry.kind == RowKind.select: Select {
+                options: entry.options;
+                index: entry.index;
+                label: entry.title;
+                selected(i) => { root.changed(i); }
+            }
+            if entry.kind == RowKind.segmented: Segmented {
+                options: entry.options;
+                index: entry.index;
+                selected(i) => { root.changed(i); }
+            }
+            if entry.kind == RowKind.accent: AccentPicker {
+                index: entry.index;
+                selected(i) => { root.changed(i); }
+            }
+            if entry.kind == RowKind.primary || entry.kind == RowKind.secondary || entry.kind == RowKind.ghost || entry.kind == RowKind.danger: Button {
+                text: entry.value;
+                kind: entry.kind == RowKind.primary ? ButtonKind.primary
+                    : entry.kind == RowKind.ghost ? ButtonKind.ghost
+                    : entry.kind == RowKind.danger ? ButtonKind.danger : ButtonKind.secondary;
+                clicked => { root.action(); }
+            }
+            if entry.kind == RowKind.info && entry.value != "": Label {
+                text: entry.value;
+                font-weight: 500;
+                color: Theme.text-secondary;
+            }
+            if entry.kind == RowKind.kbd: Kbd { keys: entry.value; }
+        }
+    }
+    if entry.kind == RowKind.radio: Press {
+        radius: 14px;
+        label: entry.title;
+        accessible-role: radio-button;
+        accessible-checked: entry.index == entry.value.to-float();
+        clicked => { root.changed(entry.value.to-float()); }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.line-default;
+    border-radius: 14px;
+}
+
+export component SettingsView inherits Rectangle {
+    private property <SettingPage> page: Settings.pages[Settings.page];
+    private property <string> filter;
+    background: Theme.bg-canvas;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 272px;
+            background: Theme.bg-chrome;
+            ScrollView {
+                content-width: self.width;
+                VerticalLayout {
+                    padding: 16px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 2px;
+                    alignment: start;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 12px;
+                            clip: true;
+                            Image { source: @image-url("icons/logo-mark.svg"); width: 24px; height: 24px; }
+                        }
+                        Label { text: "Settings"; font-size: 15px; lh: 22px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        height: 38px;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: search.has-focus ? Theme.focus-default : Theme.line-default;
+                        background: Theme.bg-surface;
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: center; Icon { icon: Icons.search; tint: Theme.text-muted; } }
+                            Rectangle {
+                                if search.text == "": Label { x: 0; text: "Search settings"; color: Theme.text-muted; }
+                                search := TextInput {
+                                    font-family: "Geist";
+                                    font-size: 14px;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    accessible-label: "Search settings";
+                                    edited => { root.filter = self.text; }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 10px; }
+                    for item[i] in Settings.pages: Rectangle {
+                        private property <bool> active: i == Settings.page;
+                        private property <bool> shown: root.filter == "" || Settings.matches(item, root.filter);
+                        visible: shown;
+                        height: shown ? 34px : 0px;
+                        border-radius: 8px;
+                        background: active ? Theme.bg-surface : nav.has-hover ? Theme.bg-hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon { icon: item.icon; tint: active ? Theme.accent-default : Theme.text-secondary; }
+                            }
+                            Label {
+                                text: item.name;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                font-weight: active ? 500 : 400;
+                                color: active ? Theme.text-primary : Theme.text-secondary;
+                            }
+                        }
+                        nav := Press {
+                            label: item.name;
+                            enabled: shown;
+                            clicked => { Settings.page = i; content.content-y = 0; }
+                        }
+                    }
+                }
+            }
+        }
+        content := ScrollView {
+            content-width: self.width;
+            VerticalLayout {
+                alignment: start;
+                padding: 56px;
+                padding-top: 40px;
+                spacing: 28px;
+                Text {
+                    text: "tern://settings/" + root.page.slug;
+                    font-family: "JetBrains Mono";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Label { text: root.page.name; font-size: 28px; lh: 36px; letter-spacing: -0.5px; font-weight: 600; }
+                    Label { text: root.page.intro; color: Theme.text-secondary; }
+                }
+                if root.page.slug == "sync-devices": Card {
+                    HorizontalLayout {
+                        padding: 16px;
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 14px;
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            background: Theme.accent-default;
+                            Icon { icon: Icons.user; size: 20px; tint: Theme.text-on-accent; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Label { text: "Your Tern account"; font-weight: 500; }
+                            SmallLabel { text: "Not signed in. Sync is not available in this version."; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button { text: "Sign in"; enabled: false; }
+                        }
+                    }
+                }
+                if root.page.slug == "about-tern": Card {
+                    HorizontalLayout {
+                        padding: 20px;
+                        spacing: 18px;
+                        Image { source: @image-url("icons/logo-mark.svg"); width: 64px; height: 64px; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+                            Label { text: "Tern 0.1"; font-size: 20px; lh: 28px; font-weight: 600; }
+                            SmallLabel { text: "Development build"; font-weight: 500; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button { text: "Check for updates"; enabled: false; }
+                        }
+                    }
+                }
+                for section in root.page.sections: VerticalLayout {
+                    spacing: 10px;
+                    Eyebrow { text: section.title; }
+                    Card {
+                        VerticalLayout {
+                            padding: 1px;
+                            for row[i] in section.rows: VerticalLayout {
+                                if i > 0: Divider { }
+                                Row {
+                                    entry: row;
+                                    changed(index) => { Settings.changed(row.key, index); }
+                                    action => { Settings.action(row.key); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

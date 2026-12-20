@@ -1,33 +1,9 @@
+import { SettingsView } from "settings.slint";
+import { Settings } from "settings-data.slint";
 import { Theme } from "theme.slint";
-
+export { Settings, Theme }
 export component AppWindow inherits Window {
-    title: "Tern";
-    preferred-width: 1440px;
-    preferred-height: 900px;
-    min-width: 640px;
-    min-height: 400px;
-    background: Theme.bg-chrome;
-
-    HorizontalLayout {
-        padding: 8px;
-        spacing: 8px;
-
-        // Sidebar: command bar, pinned sites, Spaces and tabs go here (Figma D1).
-        Rectangle {
-            width: 240px;
-        }
-
-        // Web content goes here once the engine is chosen.
-        Rectangle {
-            background: Theme.bg-surface;
-            border-radius: Theme.radius-md;
-            border-width: 1px;
-            border-color: Theme.line-default;
-
-            Text {
-                text: "No web engine yet";
-                color: Theme.text-muted;
-            }
-        }
-    }
+    preferred-width: 1280px;
+    preferred-height: 995px;
+    SettingsView { }
 }
