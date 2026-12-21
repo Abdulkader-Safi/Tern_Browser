@@ -196,7 +196,7 @@ component StripTab inherits Rectangle {
         clicked => { Browser.select-tab(root.index); }
         middle-clicked => { Browser.close-tab(root.index); }
         menu(x, y) => { Browser.menu("tab", root.index, x, y); }
-        dropped(x, y) => { if (root.steps != 0) { Browser.move-tab(root.index, root.index + root.steps); } }
+        dropped(x, y) => { if (root.steps != 0) { Browser.move-tab(root.index, root.steps, false); } }
     }
     if tab.group > 0: Rectangle {
         x: 8px;

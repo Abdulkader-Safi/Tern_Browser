@@ -189,7 +189,8 @@ export global Browser {
     callback open-behind(url: string);
     // The page at `url` should open where the reader left it.
     callback resume(url: string);
-    callback move-tab(from: int, to: int);
+    // `steps` counts the rows on screen, with a row for each group header if `headers`.
+    callback move-tab(from: int, steps: int, headers: bool);
     callback toggle-group(index: int);
     // Right click on a "tab", "pin", "space", "hit", "history", "star" or "tabs", the empty part of the list.
     callback menu(what: string, index: int, x: length, y: length);

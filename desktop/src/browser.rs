@@ -1080,6 +1080,43 @@ impl SpaceTabs {
         self.groups.retain(|g| self.tabs.iter().any(|t| t.group == g.id));
     }
 
+    /// Moves tab `from` by `steps` of the rows on screen: its tabs, but not the folded ones, and a
+    /// row for each group header (`headers`) or folded group. Where it lands decides its group: in
+    /// one when there are tabs of it, or its header, right above and below.
+    fn drop(&mut self, from: usize, steps: i32, headers: bool) {
+        enum Row { Header(u32, usize), Tab(usize) }
+        let folded = |group: u32| self.groups.iter().any(|g| g.id == group && g.collapsed);
+        let mut rows = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let start = tab.group != 0 && (i == 0 || self.tabs[i - 1].group != tab.group);
+            if start && (headers || folded(tab.group)) {
+                rows.push(Row::Header(tab.group, i));
+            }
+            if tab.group == 0 || !folded(tab.group) {
+                rows.push(Row::Tab(i));
+            }
+        }
+        let Some(own) = rows.iter().position(|r| matches!(r, Row::Tab(i) if *i == from)) else { return };
+        let to = (own as i32 + steps).clamp(0, rows.len() as i32 - 1) as usize;
+        if to == own {
+            return;
+        }
+        // The rows on either side of where it lands.
+        let (above, below) = if to > own { (rows.get(to), rows.get(to + 1)) } else { (to.checked_sub(1).and_then(|at| rows.get(at)), rows.get(to)) };
+        let at = match below { Some(Row::Tab(i) | Row::Header(_, i)) => *i, None => self.tabs.len() };
+        let group_of = |row: Option<&Row>| match row { Some(Row::Tab(i)) => self.tabs[*i].group, _ => 0 };
+        let own_group = self.tabs[from].group;
+        let group = match above {
+            Some(Row::Header(g, _)) if !folded(*g) => *g,
+            Some(Row::Tab(i)) if self.tabs[*i].group != 0 && (self.tabs[*i].group == group_of(below) || self.tabs[*i].group == own_group) => self.tabs[*i].group,
+            _ => 0,
+        };
+        let mut tab = self.tabs.remove(from);
+        tab.group = group;
+        self.tabs.insert(if at > from { at - 1 } else { at }, tab);
+        self.fix_groups();
+    }
+
     /// Puts these tabs in group `id`. A new one gets a colour no other group here has.
     fn group(&mut self, tabs: &[TabId], id: u32) {
         if !self.groups.iter().any(|g| g.id == id) {
@@ -1727,18 +1764,10 @@ impl App {
                 s.dirty = true;
             }
         }));
-        on!(on_move_tab, |app, from, to| app.change(|_, s| {
-            let tabs = &mut s.spaces[s.space].tabs;
-            if (from as usize) < tabs.len() {
-                let tab = tabs.remove(from as usize);
-                let to = to.clamp(0, tabs.len() as i32) as usize;
-                tabs.insert(to, tab);
-                // Dropped between two tabs of a group it joins it, and outside of its own it leaves.
-                let near = |at: Option<usize>| at.and_then(|at| tabs.get(at)).map_or(0, |t| t.group);
-                let (above, below, own) = (near(to.checked_sub(1)), near(Some(to + 1)), tabs[to].group);
-                tabs[to].group = if above == below { above } else if own == above || own == below { own } else { 0 };
-                s.dirty = true;
-            }
+        on!(on_move_tab, |app, from, steps, headers| app.change(|_, s| {
+            let space = s.space;
+            s.spaces[space].drop(from as usize, steps, headers);
+            s.dirty = true;
         }));
         on!(on_history_changed, |app| app.with(show_history));
         on!(on_open_history, |app, i, behind| {
@@ -3796,6 +3825,33 @@ mod tests {
         space.group(&[ids[3], ids[1]], new);
         assert_eq!(space.tabs.iter().map(|t| t.group).collect::<Vec<_>>(), [1, 1, new, new, 2]);
         assert!(space.groups.iter().filter(|g| g.id != new).all(|g| g.color != space.groups.last().unwrap().color));
+    }
+
+    #[test]
+    fn dropped_tabs_join_the_group_they_land_in() {
+        let tab = |group| Tab { group, ..blank_tab(PageKind::Web, "", "", 1.0) };
+        let group = |id, collapsed| TabGroup { id, name: String::new(), color: 0, collapsed };
+        let space = |groups: Vec<TabGroup>| SpaceTabs {
+            name: String::new(), tint: 0, folder: 0, context: None, ready: false, active: 0, extensions: None, toolbar: Vec::new(), known: Vec::new(),
+            tabs: vec![tab(0), tab(1), tab(1), tab(0)],
+            groups,
+        };
+        let after = |mut s: SpaceTabs, from, steps, headers| {
+            let ids: Vec<_> = s.tabs.iter().map(|t| t.id).collect();
+            s.drop(from, steps, headers);
+            s.tabs.iter().map(|t| (ids.iter().position(|&i| i == t.id).unwrap(), t.group)).collect::<Vec<_>>()
+        };
+        let open = || space(vec![group(1, false)]);
+        // Sidebar rows: tab 0, header, tab 1, tab 2, tab 3.
+        // Just below the header joins, between two of its tabs joins, past its end leaves.
+        assert_eq!(after(open(), 0, 1, true), [(0, 1), (1, 1), (2, 1), (3, 0)]);
+        assert_eq!(after(open(), 3, -1, true), [(0, 0), (1, 1), (3, 1), (2, 1)]);
+        assert_eq!(after(open(), 2, 1, true), [(0, 0), (1, 1), (3, 0), (2, 0)]);
+        assert_eq!(after(open(), 1, -1, true), [(0, 0), (1, 0), (2, 1), (3, 0)]);
+        // A folded group is one row, and a tab moves past all of it.
+        assert_eq!(after(space(vec![group(1, true)]), 3, -1, true), [(0, 0), (3, 0), (1, 1), (2, 1)]);
+        // The strip has no header rows.
+        assert_eq!(after(open(), 0, 1, false), [(1, 1), (0, 1), (2, 1), (3, 0)]);
     }
 
     #[test]
