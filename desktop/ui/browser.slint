@@ -107,6 +107,9 @@ export struct Frame {
     popup-y: length,
     popup-width: length,
     popup-height: length,
+    // The link under the mouse: the site it goes to, and the rest of the address.
+    link-host: string,
+    link-rest: string,
 }
 
 export global Browser {

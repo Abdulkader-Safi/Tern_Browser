@@ -58,6 +58,25 @@ export component WebView inherits Rectangle {
         }
         changed has-hover => { if (!self.has-hover) { Browser.pointer-left(root.pane); } }
     }
+    // Where a link goes, so a link that claims to be one site but goes to another shows itself.
+    if frame.link-host != "" || frame.link-rest != "": Rectangle {
+        x: 8px;
+        y: root.height - self.height - 8px;
+        width: min(self.preferred-width, root.width * 0.6);
+        height: 26px;
+        border-radius: 7px;
+        background: Theme.bg-surface;
+        border-width: 1px;
+        border-color: Theme.line-default;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #0000002a;
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            if frame.link-host != "": Label { text: frame.link-host; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+            Label { text: frame.link-rest; color: Theme.text-muted; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; }
+        }
+    }
 }
 
 component ErrorPage inherits Rectangle {

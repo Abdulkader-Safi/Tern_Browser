@@ -1427,6 +1427,10 @@ impl App {
                 }
             }
             Event::Cursor(cursor) => return self.window.unwrap().global::<Ui>().set_cursor(cursor),
+            Event::Link(tab, link) => {
+                let (host, rest) = link_parts(&link);
+                return self.show_frame(tab, |f| (f.link_host, f.link_rest) = (host.into(), rest.into()));
+            }
             _ => {}
         }
         self.change(|w, s| handle(w, s, event));
@@ -3439,7 +3443,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         }
         #[cfg(target_os = "macos")]
         Event::Frame(..) => {}
-        Event::UnusedKey(..) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Found(..) => {}
+        Event::UnusedKey(..) | Event::Paint(..) | Event::Popup(..) | Event::PopupRect(..) | Event::Cursor(_) | Event::Link(..) | Event::Found(..) => {}
     }
 }
 
@@ -3855,6 +3859,15 @@ mod tests {
     }
 
     #[test]
+    fn links_show_where_they_really_go() {
+        let parts = link_parts;
+        assert_eq!(parts("https://bank.com@evil.com/login?x=1"), ("evil.com".into(), "/login?x=1".into()));
+        assert_eq!(parts("https://аpple.com/"), ("xn--pple-43d.com".into(), String::new()));
+        assert_eq!(parts("http://a.com:8080/x"), ("http://a.com:8080".into(), "/x".into()));
+        assert_eq!(parts("mailto:a@b.com"), (String::new(), "mailto:a@b.com".into()));
+    }
+
+    #[test]
     fn origin_has_scheme_and_port() {
         assert_eq!(origin("https://a.com:8/x/y"), "https://a.com:8");
         assert_ne!(origin("http://a.com/"), origin("https://a.com/"));
@@ -3918,6 +3931,20 @@ fn blank_tab(kind: PageKind, url: &str, title: &str, zoom: f64) -> Tab {
         opened: false,
         target: None,
         group: 0,
+    }
+}
+
+/// A link as the badge shows it: the site it really goes to, as Chromium reads it, and the rest.
+/// So `https://bank.com@evil.com` shows evil.com, and look-alike letters show as `xn--`.
+fn link_parts(link: &str) -> (String, String) {
+    match url::Url::parse(link) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => {
+            // Without encryption it says so.
+            let scheme = if url.scheme() == "http" { "http://" } else { "" };
+            let rest = &url[url::Position::BeforePath..];
+            (format!("{scheme}{}", &url[url::Position::BeforeHost..url::Position::AfterPort]), if rest == "/" { "" } else { rest }.to_string())
+        }
+        _ => (String::new(), link.to_string()),
     }
 }
 

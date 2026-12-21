@@ -56,6 +56,8 @@ pub enum Event {
     /// Tern changed the address from http to this one.
     Upgraded(TabId, String),
     Cursor(i32),
+    /// The link under the mouse, empty when there is none.
+    Link(TabId, String),
     /// The page had no use for a shortcut. With the numbers `input::code` gave for it.
     UnusedKey(TabId, i32, u32),
     Open { from: TabId, url: String, background: bool },
@@ -764,6 +766,10 @@ wrap_display_handler! {
                 return 0;
             }
             1
+        }
+
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            send(Event::Link(self.tab, text(value)));
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
