@@ -23,7 +23,15 @@ export struct Tab {
     error: string,
     // The page failed because the site has no encrypted version.
     insecure: bool,
+    // Its place in `Browser.groups` plus one, 0 for none.
+    group: int,
+    // The first tab of its group, so the group's header goes above it.
+    group-start: bool,
+    // In a collapsed group.
+    hidden: bool,
 }
+
+export struct Group { name: string, tint: color, collapsed: bool, count: int }
 
 export struct PageMenu { open: bool, x: length, y: length, items: [string] }
 export struct Question { open: bool, id: int, site: string, wants: string }
@@ -103,6 +111,7 @@ export struct Frame {
 
 export global Browser {
     in-out property <[Tab]> tabs;
+    in property <[Group]> groups;
     in-out property <int> active;
     // The tab that the toolbar and shortcuts act on.
     out property <Tab> current: tabs[split >= 0 && focused-pane == 1 ? split : active];
@@ -181,6 +190,7 @@ export global Browser {
     // The page at `url` should open where the reader left it.
     callback resume(url: string);
     callback move-tab(from: int, to: int);
+    callback toggle-group(index: int);
     // Right click on a "tab", "pin", "space", "hit", "history", "star" or "tabs", the empty part of the list.
     callback menu(what: string, index: int, x: length, y: length);
     callback history-changed();

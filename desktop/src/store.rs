@@ -10,10 +10,24 @@ use std::{
 pub const HISTORY_LIMIT: usize = 5000;
 const FIRST_SPACES: [(&str, u32); 3] = [("Personal", 0xff5a36), ("Work", 0x2563eb), ("Study", 0x12a150)];
 
+/// Tabs that belong together, in one Space. Its tabs sit next to each other.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: u32,
+    pub name: String,
+    /// One of Chrome's nine, in its order: grey, blue, red, yellow, green, pink, purple, cyan, orange.
+    pub color: usize,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Page {
     pub url: String,
     pub title: String,
+    /// The `TabGroup` of an open tab, 0 for none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub group: u32,
     /// Seconds since 1970.
     pub time: u64,
     /// How far down the page was read, from 0 to 1.
@@ -57,6 +71,7 @@ pub struct SavedSpace {
     /// Number of the folder with its cookies and logins.
     pub folder: usize,
     pub tabs: Vec<Page>,
+    pub groups: Vec<TabGroup>,
     pub active: usize,
     /// Extensions with a button of their own in the toolbar.
     pub toolbar: Vec<String>,
@@ -162,7 +177,7 @@ impl Store {
             }
             None => (0.0, 1),
         };
-        self.history.push(Page { url: url.into(), title: title.into(), time: now(), progress, visits });
+        self.history.push(Page { url: url.into(), title: title.into(), time: now(), progress, visits, group: 0 });
         if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
         }
@@ -289,4 +304,8 @@ mod tests {
         let found = read_bookmarks(json).unwrap();
         assert_eq!(found.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
     }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }

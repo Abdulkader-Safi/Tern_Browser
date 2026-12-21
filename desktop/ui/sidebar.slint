@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Browser, Overlay, SidebarMode, Tab, Site } from "browser.slint";
+import { Browser, Overlay, SidebarMode, Tab, Site, Group } from "browser.slint";
 import { Label, SmallLabel, Icon, IconButton, Press, Kbd, Favicon, LinkText } from "components.slint";
 
 component SpaceDot inherits Rectangle {
@@ -23,6 +23,39 @@ component SpaceDot inherits Rectangle {
             // The minimized sidebar only has room for this dot, so it opens the list.
             if (Browser.sidebar == SidebarMode.mini) { Browser.toggle-overlay(Overlay.spaces); } else { Browser.select-space(root.index); }
         } menu(x, y) => { Browser.menu("space", root.index, x, y); } }
+}
+
+// The row above the tabs of a group. A click folds them away.
+component GroupHeader inherits Rectangle {
+    in property <Group> group;
+    in property <int> index;
+    in property <bool> mini;
+    height: mini ? 12px : Browser.compact ? 26px : 28px;
+    border-radius: 8px;
+    background: press.has-hover ? Theme.bg-hover : transparent;
+    if mini: Rectangle { width: 22px; height: 4px; border-radius: 2px; background: root.group.tint; }
+    if !mini: HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; Icon { icon: root.group.collapsed ? Icons.chevron-right : Icons.chevron-down; size: 14px; tint: Theme.text-muted; } }
+        VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: root.group.tint; } }
+        SmallLabel {
+            text: root.group.name;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            vertical-alignment: center;
+            font-weight: 600;
+            color: Theme.text-secondary;
+        }
+        if root.group.collapsed: SmallLabel { text: root.group.count; vertical-alignment: center; color: Theme.text-muted; }
+    }
+    press := Press {
+        label: (root.group.name == "" ? "Tab group" : root.group.name) + (root.group.collapsed ? ", collapsed" : ", expanded");
+        clicked => { Browser.toggle-group(root.index); }
+        menu(x, y) => { Browser.menu("group", root.index, x, y); }
+    }
 }
 
 component SidebarTab inherits Rectangle {
@@ -202,7 +235,6 @@ export component Sidebar inherits Rectangle {
             content-width: self.width;
             VerticalLayout {
                 alignment: start;
-                spacing: 2px;
                 Rectangle {
                     height: 34px;
                     border-radius: 8px;
@@ -216,7 +248,20 @@ export component Sidebar inherits Rectangle {
                     }
                     add := Press { label: "New tab"; clicked => { Browser.new-tab(); } }
                 }
-                for tab[i] in Browser.tabs: SidebarTab { tab: tab; index: i; mini: root.mini; }
+                for tab[i] in Browser.tabs: VerticalLayout {
+                    spacing: 2px;
+                    // The gap above each row, and none for a tab that is folded away.
+                    padding-top: tab.hidden && !tab.group-start ? 0px : 2px;
+                    if tab.group-start: GroupHeader { group: Browser.groups[tab.group - 1]; index: tab.group - 1; mini: root.mini; }
+                    if !tab.hidden: HorizontalLayout {
+                        // The tabs of a group sit in, along a line of its colour.
+                        if tab.group > 0 && !root.mini: Rectangle {
+                            width: 16px;
+                            Rectangle { x: 15px; width: 2px; border-radius: 1px; background: Browser.groups[tab.group - 1].tint; }
+                        }
+                        SidebarTab { tab: tab; index: i; mini: root.mini; }
+                    }
+                }
                 // Empty space under the tabs.
                 Rectangle {
                     height: 60px;

@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Browser, Overlay, PageKind, SidebarMode, Tab } from "browser.slint";
+import { Browser, Overlay, PageKind, SidebarMode, Tab, Group } from "browser.slint";
 import { Settings } from "settings-data.slint";
 import { Label, SmallLabel, Icon, IconButton, Press, Favicon } from "components.slint";
 
@@ -152,6 +152,32 @@ export component Toolbar inherits Rectangle {
     }
 }
 
+// The label in front of the tabs of a group, in its colour. A click folds them away.
+component GroupLabel inherits Rectangle {
+    in property <Group> group;
+    in property <int> index;
+    height: 22px;
+    width: root.group.name == "" ? 22px : min(label.preferred-width + 16px, 140px);
+    border-radius: 7px;
+    background: root.group.tint;
+    opacity: press.has-hover ? 0.85 : 1;
+    label := Label {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.group.name;
+        overflow: elide;
+        vertical-alignment: center;
+        font-weight: 600;
+        color: white;
+    }
+    press := Press {
+        radius: 7px;
+        label: (root.group.name == "" ? "Tab group" : root.group.name) + (root.group.collapsed ? ", collapsed" : ", expanded");
+        clicked => { Browser.toggle-group(root.index); }
+        menu(x, y) => { Browser.menu("group", root.index, x, y); }
+    }
+}
+
 component StripTab inherits Rectangle {
     in property <Tab> tab;
     in property <int> index;
@@ -171,6 +197,14 @@ component StripTab inherits Rectangle {
         middle-clicked => { Browser.close-tab(root.index); }
         menu(x, y) => { Browser.menu("tab", root.index, x, y); }
         dropped(x, y) => { if (root.steps != 0) { Browser.move-tab(root.index, root.index + root.steps); } }
+    }
+    if tab.group > 0: Rectangle {
+        x: 8px;
+        y: parent.height - 3px;
+        width: parent.width - 16px;
+        height: 2px;
+        border-radius: 1px;
+        background: Browser.groups[tab.group - 1].tint;
     }
     // Where the tab lands when it is let go.
     if steps != 0: Rectangle {
@@ -227,7 +261,13 @@ export component TabStrip inherits Rectangle {
                 Press { label: "Switch Space"; clicked => { Browser.toggle-overlay(Overlay.spaces); } menu(x, y) => { Browser.menu("space", Browser.space, x, y); } }
             }
         }
-        for tab[i] in Browser.tabs: StripTab { tab: tab; index: i; }
+        for tab[i] in Browser.tabs: HorizontalLayout {
+            spacing: 4px;
+            horizontal-stretch: tab.hidden ? 0 : 1;
+            max-width: tab.hidden ? (tab.group-start ? 150px : 0px) : 400px;
+            if tab.group-start: VerticalLayout { alignment: center; GroupLabel { group: Browser.groups[tab.group - 1]; index: tab.group - 1; } }
+            if !tab.hidden: StripTab { tab: tab; index: i; }
+        }
         VerticalLayout { alignment: center; IconButton { icon: Icons.plus; size: 16px; tint: Theme.text-muted; label: "New tab"; clicked => { Browser.new-tab(); } } }
         Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 100; }
     }

@@ -2,12 +2,12 @@
 
 use crate::{
     AppWindow, Browser as Ui, Choice, Dialog, Download, ExtensionItem, HistoryRow, Frame, Hit, IconSource, Icons, KeyNames, Overlay, PageKind, PageMenu, Question, Reading, Settings, ShieldCounts,
-    SidebarMode, Site, Space, Tab as UiTab, Theme,
+    SidebarMode, Site, Space, Tab as UiTab, Group as UiGroup, Theme,
     engine::{self, DownloadState, Event, TabId, View, input},
     extensions::{self, Extension},
     search, settings,
     shield::{self, Kind},
-    store::{self, Page, Pin, SavedDownload, SavedSpace, Store, now},
+    store::{self, Page, Pin, SavedDownload, SavedSpace, Store, TabGroup, now},
 };
 use cef::{Browser, ImplAuthCallback, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplDownloadItemCallback, ImplFrame, ImplRequestContext, MouseButtonType, RequestContext};
 use slint::{Color, ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, winit_030::WinitWindowAccessor};
@@ -34,6 +34,9 @@ const PINNED: [(&str, &str, u32, &[u8]); 7] = [
 ];
 const TILE_COLORS: [u32; 8] = [0xe5484d, 0x2563eb, 0x0e7c66, 0x7c3aed, 0xb45309, 0x0f766e, 0xbe185d, 0x4a4f5c];
 const SPACE_COLORS: [u32; 8] = [0xff5a36, 0x2563eb, 0x12a150, 0x8b5cf6, 0xf59e0b, 0xdb2777, 0x0f766e, 0x7c8291];
+/// Chrome's tab group colours, in the order extensions know them by.
+const GROUP_COLORS: [u32; 9] = [0x7c8291, 0x2563eb, 0xe5484d, 0xe0a800, 0x12a150, 0xdb2777, 0x8b5cf6, 0x0891b2, 0xf97316];
+pub const GROUP_COLOR_NAMES: [&str; 9] = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 /// How long a message at the bottom stays.
 const NOTICE_TIME: Duration = Duration::from_secs(5);
 const STOPPED: &str = "Stopped before it finished";
@@ -81,6 +84,8 @@ struct Tab {
     opened: bool,
     /// What DevTools calls it, for extensions. Empty while we wait for the answer.
     target: Option<String>,
+    /// Its `TabGroup`, 0 for none.
+    group: u32,
 }
 
 struct SpaceTabs {
@@ -91,6 +96,7 @@ struct SpaceTabs {
     context: Option<RequestContext>,
     ready: bool,
     tabs: Vec<Tab>,
+    groups: Vec<TabGroup>,
     active: TabId,
     /// `None` until Chromium has sent the list.
     extensions: Option<Vec<Extension>>,
@@ -175,6 +181,10 @@ enum MenuAction {
     Duplicate(TabId),
     Mute(TabId),
     Close(Vec<TabId>),
+    /// Into the group with this id, or a new one.
+    Group(Vec<TabId>, Option<u32>),
+    Ungroup(Vec<TabId>),
+    ToggleGroup(u32),
     MoveToSpace(TabId, usize),
     Edit(Editing),
     MovePin(usize, usize),
@@ -198,6 +208,8 @@ enum Editing {
     SignIn(TabId, String),
     Space(usize),
     DeleteSpace(usize),
+    /// A tab group, by its id.
+    Group(u32),
 }
 
 type MenuLine = (String, MenuAction);
@@ -488,30 +500,7 @@ impl State {
 
     fn new_tab(&mut self, kind: PageKind, url: &str, title: &str) -> Tab {
         let zoom = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5][self.option("zoom").clamp(0, 5) as usize];
-        Tab {
-            id: engine::next_tab(),
-            kind,
-            url: url.into(),
-            title: title.into(),
-            icon: None,
-            loading: false,
-            back: false,
-            forward: false,
-            error: String::new(),
-            insecure: false,
-            upgraded: String::new(),
-            blocked: [0; 4],
-            last_used: now(),
-            asked: false,
-            zoom,
-            view: View::new((1.0, 1.0), 1.0),
-            browser: None,
-            creating: false,
-            eager: false,
-            shown: false,
-            opened: false,
-            target: None,
-        }
+        blank_tab(kind, url, title, zoom)
     }
 
     /// Adds a tab to the current Space and returns its number.
@@ -521,7 +510,9 @@ impl State {
             Some(i) if next_to_active => i + 1,
             _ => self.tabs().len(),
         };
-        self.spaces[self.space].tabs.insert(at, tab);
+        // Opened from a tab in a group, it joins the group, as in Chrome.
+        let group = if next_to_active { self.tabs().get(at.wrapping_sub(1)).map_or(0, |t| t.group) } else { 0 };
+        self.spaces[self.space].tabs.insert(at, Tab { group, ..tab });
         self.dirty = true;
         id
     }
@@ -533,8 +524,11 @@ impl State {
         }
         if let Some(tab) = self.tab(id) {
             tab.last_used = now();
+            let group = tab.group;
             self.spaces[self.space].active = id;
             self.dirty = true;
+            // A chosen tab is never hidden in a collapsed group.
+            self.spaces[self.space].groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.collapsed = false);
         }
         if self.split == Some(id) {
             self.split = None;
@@ -692,7 +686,8 @@ impl State {
             for tab in &mut space.tabs {
                 let idle = time.saturating_sub(tab.last_used);
                 let used = tab.id == space.active || Some(tab.id) == split || tab.shown || busy.contains(&tab.id);
-                let archive = idle > archive_after;
+                // A group keeps its tabs until they are closed.
+                let archive = idle > archive_after && tab.group == 0;
                 if used || !(archive || memory_saver && idle > sleep_after && tab.browser.is_some()) {
                     tab.asked = false;
                 } else if let Some(browser) = tab.browser.as_ref().filter(|_| keep_media && !tab.asked) {
@@ -729,7 +724,8 @@ impl State {
                     toolbar: space.toolbar.clone(),
                     known: space.known.clone(),
                     active: tabs.iter().position(|t| t.id == space.active).unwrap_or(0),
-                    tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, ..Default::default() }).collect(),
+                    groups: space.groups.clone(),
+                    tabs: tabs.iter().map(|t| Page { url: t.url.clone(), title: t.title.clone(), time: t.last_used, group: t.group, ..Default::default() }).collect(),
                 }
             })
             .collect();
@@ -968,7 +964,7 @@ impl State {
 
     fn add_space(&mut self, name: String, tint: u32) {
         let folder = self.spaces.iter().map(|s| s.folder).chain(self.store.trash.iter().copied()).max().map_or(0, |n| n + 1);
-        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None, toolbar: Vec::new(), known: Vec::new() });
+        self.spaces.push(SpaceTabs { name, tint, folder, context: None, ready: false, tabs: Vec::new(), groups: Vec::new(), active: 0, extensions: None, toolbar: Vec::new(), known: Vec::new() });
         self.create_context(self.spaces.len() - 1);
         self.dirty = true;
     }
@@ -1017,6 +1013,44 @@ impl State {
 }
 
 impl SpaceTabs {
+    /// Keeps the tabs of a group together, where its first tab is, and drops empty groups.
+    fn fix_groups(&mut self) {
+        self.tabs.iter_mut().filter(|t| t.group != 0 && !self.groups.iter().any(|g| g.id == t.group)).for_each(|t| t.group = 0);
+        let mut order: Vec<usize> = Vec::with_capacity(self.tabs.len());
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if tab.group == 0 {
+                order.push(i);
+            } else if !order.iter().any(|&j| self.tabs[j].group == tab.group) {
+                order.extend((i..self.tabs.len()).filter(|&j| self.tabs[j].group == tab.group));
+            }
+        }
+        if order.iter().enumerate().any(|(at, &i)| at != i) {
+            let mut all: Vec<Option<Tab>> = std::mem::take(&mut self.tabs).into_iter().map(Some).collect();
+            self.tabs = order.into_iter().filter_map(|i| all[i].take()).collect();
+        }
+        self.groups.retain(|g| self.tabs.iter().any(|t| t.group == g.id));
+    }
+
+    /// Puts these tabs in the group `id`, or in a new one with a colour no other group here has.
+    fn group(&mut self, tabs: &[TabId], id: Option<u32>) -> u32 {
+        let id = id.unwrap_or_else(|| {
+            let id = self.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+            let color = (1..GROUP_COLORS.len()).chain([0]).find(|c| self.groups.iter().all(|g| g.color != *c)).unwrap_or(id as usize % GROUP_COLORS.len());
+            self.groups.push(TabGroup { id, name: String::new(), color, collapsed: false });
+            id
+        });
+        // They go after the tabs already in it.
+        for &tab in tabs {
+            let Some(from) = self.tabs.iter().position(|t| t.id == tab) else { continue };
+            let mut moved = self.tabs.remove(from);
+            moved.group = id;
+            let at = self.tabs.iter().rposition(|t| t.group == id).map_or(from, |last| last + 1);
+            self.tabs.insert(at, moved);
+        }
+        self.fix_groups();
+        id
+    }
+
     fn clear_cookies(&self) {
         if let Some(context) = &self.context {
             if let Some(cookies) = context.cookie_manager(None) {
@@ -1454,7 +1488,21 @@ impl App {
         }
 
         let full = s.on("full-address");
-        let tabs = s.tabs().iter().map(|t| ui_tab(s, t, full)).collect();
+        let space = s.space;
+        s.spaces[space].fix_groups();
+        let groups = &s.spaces[space].groups;
+        let tabs = s.tabs().iter().enumerate().map(|(i, t)| {
+            let at = groups.iter().position(|g| g.id == t.group);
+            let start = at.is_some() && (i == 0 || s.tabs()[i - 1].group != t.group);
+            UiTab { group: at.map_or(0, |g| g as i32 + 1), group_start: start, hidden: at.is_some_and(|g| groups[g].collapsed), ..ui_tab(s, t, full) }
+        }).collect();
+        let shown_groups = groups.iter().map(|g| UiGroup {
+            name: g.name.as_str().into(),
+            tint: color(GROUP_COLORS[g.color.min(GROUP_COLORS.len() - 1)]),
+            collapsed: g.collapsed,
+            count: s.tabs().iter().filter(|t| t.group == g.id).count() as i32,
+        }).collect();
+        update(ui.get_groups(), shown_groups, |m| ui.set_groups(m));
         update(ui.get_tabs(), tabs, |m| ui.set_tabs(m));
         ui.set_active(s.index_of(panes[0]).unwrap_or(0) as i32);
         ui.set_split(s.split.and_then(|id| s.index_of(id)).map_or(-1, |i| i as i32));
@@ -1626,11 +1674,23 @@ impl App {
         on!(on_open_url, |app, url| app.navigate(&url, false));
         on!(on_open_behind, |app, url| app.change(|_, s| s.open_behind(&url)));
         on!(on_resume, |app, url| app.with(|_, s| s.resume = url.into()));
+        on!(on_toggle_group, |app, index| app.change(|_, s| {
+            let space = s.space;
+            if let Some(group) = s.spaces[space].groups.get_mut(index as usize) {
+                group.collapsed = !group.collapsed;
+                s.dirty = true;
+            }
+        }));
         on!(on_move_tab, |app, from, to| app.change(|_, s| {
             let tabs = &mut s.spaces[s.space].tabs;
             if (from as usize) < tabs.len() {
                 let tab = tabs.remove(from as usize);
-                tabs.insert(to.clamp(0, tabs.len() as i32) as usize, tab);
+                let to = to.clamp(0, tabs.len() as i32) as usize;
+                tabs.insert(to, tab);
+                // Dropped between two tabs of a group it joins it, and outside of its own it leaves.
+                let near = |at: Option<usize>| at.and_then(|at| tabs.get(at)).map_or(0, |t| t.group);
+                let (above, below, own) = (near(to.checked_sub(1)), near(Some(to + 1)), tabs[to].group);
+                tabs[to].group = if above == below { above } else if own == above || own == below { own } else { 0 };
                 s.dirty = true;
             }
         }));
@@ -2240,6 +2300,28 @@ impl App {
                 self.change(|_, s| ids.into_iter().for_each(|id| s.close(id)));
                 self.focus_page();
             }
+            MenuAction::Group(ids, group) => {
+                let (id, new) = self.with(|_, s| {
+                    let space = s.space;
+                    s.dirty = true;
+                    (s.spaces[space].group(&ids, group), group.is_none())
+                });
+                self.sync();
+                // A new group asks for its name, as in Chrome.
+                if new {
+                    self.edit(Editing::Group(id));
+                }
+            }
+            MenuAction::Ungroup(ids) => self.change(|_, s| {
+                let space = s.space;
+                s.spaces[space].tabs.iter_mut().filter(|t| ids.contains(&t.id)).for_each(|t| t.group = 0);
+                s.dirty = true;
+            }),
+            MenuAction::ToggleGroup(id) => self.change(|_, s| {
+                let space = s.space;
+                s.spaces[space].groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.collapsed = !g.collapsed);
+                s.dirty = true;
+            }),
             MenuAction::MoveToSpace(id, space) => self.move_to_space(id, space),
             MenuAction::Edit(what) => self.edit(what),
             MenuAction::MovePin(from, to) => self.with(|w, s| {
@@ -2312,6 +2394,17 @@ impl App {
                         }
                         add("Copy address", Do::Copy(url));
                         add("", Do::Nothing);
+                        let groups = &s.spaces[s.space].groups;
+                        if tab.group == 0 {
+                            add("Add to new group", Do::Group(vec![id], None));
+                        }
+                        for g in groups.iter().filter(|g| g.id != tab.group) {
+                            add(&format!("{} {}", if tab.group == 0 { "Add to" } else { "Move to" }, group_name(g)), Do::Group(vec![id], Some(g.id)));
+                        }
+                        if tab.group != 0 {
+                            add("Remove from group", Do::Ungroup(vec![id]));
+                        }
+                        add("", Do::Nothing);
                         for (i, space) in s.spaces.iter().enumerate().filter(|(i, _)| *i != s.space) {
                             add(&format!("Move to {}", space.name), Do::MoveToSpace(id, i));
                         }
@@ -2327,6 +2420,20 @@ impl App {
                     if !s.closed.is_empty() {
                         add("Reopen closed tab", Do::Command("reopen-tab"));
                     }
+                }
+                "group" => {
+                    let Some(group) = s.spaces[s.space].groups.get(index) else { return };
+                    let members: Vec<_> = s.tabs().iter().filter(|t| t.group == group.id).collect();
+                    let ids: Vec<_> = members.iter().map(|t| t.id).collect();
+                    let links = members.iter().filter(|t| t.kind == PageKind::Web).map(|t| t.url.as_str()).collect::<Vec<_>>().join("\n");
+                    add("Edit group", Do::Edit(Editing::Group(group.id)));
+                    add(if group.collapsed { "Expand" } else { "Collapse" }, Do::ToggleGroup(group.id));
+                    if !links.is_empty() {
+                        add("Copy links", Do::Copy(links));
+                    }
+                    add("", Do::Nothing);
+                    add("Ungroup", Do::Ungroup(ids.clone()));
+                    add("Close group", Do::Close(ids));
                 }
                 "tabs" => {
                     add("New tab", Do::Command("new-tab"));
@@ -2431,6 +2538,11 @@ impl App {
                     let text = "It gets its own tabs, and its own cookies and logins.";
                     Dialog { title: "New Space".into(), text: text.into(), has_name: true, has_color: true, color: unused as i32, ok: "Create".into(), ..Default::default() }
                 }
+                Editing::Group(id) => {
+                    let Some(group) = s.spaces[s.space].groups.iter().find(|g| g.id == *id) else { return };
+                    let title = if group.name.is_empty() { "Name this group" } else { "Edit group" };
+                    Dialog { title: title.into(), has_name: true, name: group.name.as_str().into(), has_color: true, color: group.color as i32, ok: "Save".into(), remove: "Ungroup".into(), ..Default::default() }
+                }
                 Editing::Space(at) => {
                     let Some(space) = s.spaces.get(*at) else { return };
                     let remove = if s.spaces.len() > 1 { "Delete" } else { "" };
@@ -2457,8 +2569,10 @@ impl App {
                     Dialog { title: format!("Delete {}?", space.name).into(), text: text.into(), ok: "Delete".into(), danger: true, ..Default::default() }
                 }
             };
+            let colors: &[u32] = if matches!(what, Editing::Group(_)) { &GROUP_COLORS } else { &SPACE_COLORS };
             s.editing = Some(what);
             let ui = w.global::<Ui>();
+            ui.set_space_colors(model(colors.iter().copied().map(color).collect()));
             // Off first, so the fields start with the new text.
             ui.set_dialog(Dialog::default());
             ui.set_overlay(Overlay::None);
@@ -2529,6 +2643,12 @@ impl App {
                     go_to = Some(s.spaces.len() - 1);
                 }
                 Editing::Space(at) if at < s.spaces.len() => (s.spaces[at].name, s.spaces[at].tint) = (name, tint),
+                Editing::Group(id) => {
+                    let space = s.space;
+                    if let Some(group) = s.spaces[space].groups.iter_mut().find(|g| g.id == id) {
+                        (group.name, group.color) = (name, color.min(GROUP_COLORS.len() - 1));
+                    }
+                }
                 Editing::DeleteSpace(at) => {
                     s.delete_space(at);
                     // Makes sure the Space that is left has a tab.
@@ -2553,6 +2673,7 @@ impl App {
             Some(Editing::Space(at)) => return self.edit(Editing::DeleteSpace(at)),
             Some(Editing::Pin(at)) => MenuAction::RemovePin(at),
             Some(Editing::Bookmark(url)) => MenuAction::RemoveBookmark(url),
+            Some(Editing::Group(id)) => MenuAction::Ungroup(self.with(|_, s| s.tabs().iter().filter(|t| t.group == id).map(|t| t.id).collect())),
             _ => MenuAction::Nothing,
         };
         self.window.unwrap().global::<Ui>().set_dialog(Dialog::default());
@@ -2763,9 +2884,10 @@ impl State {
     fn restore_tabs(&mut self) {
         let reopen = self.option("startup") == 0;
         for saved in std::mem::take(&mut self.store.spaces) {
-            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), active: 0, extensions: None, toolbar: saved.toolbar, known: saved.known };
+            let groups = if reopen { saved.groups } else { Vec::new() };
+            let mut space = SpaceTabs { name: saved.name, tint: saved.tint, folder: saved.folder, context: None, ready: false, tabs: Vec::new(), groups, active: 0, extensions: None, toolbar: saved.toolbar, known: saved.known };
             for (i, page) in saved.tabs.into_iter().enumerate().filter(|_| reopen) {
-                let tab = Tab { last_used: page.time, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
+                let tab = Tab { last_used: page.time, group: page.group, ..self.new_tab(PageKind::Web, &page.url, &page.title) };
                 if i == saved.active {
                     space.active = tab.id;
                 }
@@ -3368,6 +3490,7 @@ fn ui_tab(s: &State, t: &Tab, full_address: bool) -> UiTab {
         blocked: t.blocked.iter().sum(),
         error: t.error.as_str().into(),
         insecure: t.insecure,
+        ..Default::default()
     }
 }
 
@@ -3606,6 +3729,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn groups_keep_their_tabs_together() {
+        let tab = |group| Tab { group, ..blank_tab(PageKind::Web, "", "", 1.0) };
+        let group = |id| TabGroup { id, name: String::new(), color: 0, collapsed: false };
+        let mut space = SpaceTabs {
+            name: String::new(), tint: 0, folder: 0, context: None, ready: false, active: 0, extensions: None, toolbar: Vec::new(), known: Vec::new(),
+            tabs: vec![tab(1), tab(0), tab(1), tab(9), tab(2)],
+            groups: vec![group(1), group(2), group(3)],
+        };
+        let ids: Vec<_> = space.tabs.iter().map(|t| t.id).collect();
+        space.fix_groups();
+        // Group 1 closes up where it starts, the tab of a missing group leaves it, and empty group 3 goes.
+        assert_eq!(space.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[0], ids[2], ids[1], ids[3], ids[4]]);
+        assert_eq!(space.tabs.iter().map(|t| t.group).collect::<Vec<_>>(), [1, 1, 0, 0, 2]);
+        assert_eq!(space.groups.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2]);
+        // A new group goes where its first tab was, and gets a colour no other group has.
+        let new = space.group(&[ids[3], ids[1]], None);
+        assert_eq!(space.tabs.iter().map(|t| t.group).collect::<Vec<_>>(), [1, 1, new, new, 2]);
+        assert!(space.groups.iter().filter(|g| g.id != new).all(|g| g.color != space.groups.last().unwrap().color));
+    }
+
+    #[test]
     fn origin_has_scheme_and_port() {
         assert_eq!(origin("https://a.com:8/x/y"), "https://a.com:8");
         assert_ne!(origin("http://a.com/"), origin("https://a.com/"));
@@ -3641,5 +3785,43 @@ mod tests {
             let does = name(letter, &held);
             assert!(does == Some(command) || (command.starts_with("key:") && does.is_some()), "{title}: {does:?}");
         }
+    }
+}
+
+fn blank_tab(kind: PageKind, url: &str, title: &str, zoom: f64) -> Tab {
+    Tab {
+        id: engine::next_tab(),
+        kind,
+        url: url.into(),
+        title: title.into(),
+        icon: None,
+        loading: false,
+        back: false,
+        forward: false,
+        error: String::new(),
+        insecure: false,
+        upgraded: String::new(),
+        blocked: [0; 4],
+        last_used: now(),
+        asked: false,
+        zoom,
+        view: View::new((1.0, 1.0), 1.0),
+        browser: None,
+        creating: false,
+        eager: false,
+        shown: false,
+        opened: false,
+        target: None,
+        group: 0,
+    }
+}
+
+/// What a group is called in menus. Without a name, by its colour.
+fn group_name(group: &TabGroup) -> String {
+    if group.name.is_empty() {
+        let color = GROUP_COLOR_NAMES[group.color.min(GROUP_COLOR_NAMES.len() - 1)];
+        format!("{}{} group", color[..1].to_uppercase(), &color[1..])
+    } else {
+        group.name.clone()
     }
 }
