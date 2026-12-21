@@ -115,40 +115,29 @@ pub fn show_extensions(window: &AppWindow, all: &[Extension], toolbar: &[String]
     let picture = |e: &Extension| e.icon.clone().map(Image::from_rgba8_premultiplied).unwrap_or_default();
     for page in window.global::<Settings>().get_pages().iter().filter(|p| p.slug == "extensions") {
         for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "INSTALLED") {
-            let mut rows: Vec<_> = all
-                .iter()
-                .map(|e| SettingRow {
-                    kind: RowKind::Toggle,
-                    key: format!("ext-{}", e.id).into(),
-                    title: e.name.as_str().into(),
-                    desc: e.detail.as_str().into(),
-                    value: "Remove".into(),
-                    index: e.on as i32,
-                    picture: picture(e),
-                    ..Default::default()
-                })
-                .collect();
-            if rows.is_empty() {
+            let mut rows = Vec::new();
+            if all.is_empty() {
                 rows.push(SettingRow { kind: RowKind::Info, title: "No extensions installed".into(), ..Default::default() });
+            } else {
+                let desc = format!("Toolbar buttons are chosen for {space}. Every Space has its own.");
+                rows.push(SettingRow { kind: RowKind::Columns, title: "Extension".into(), desc: desc.into(), ..Default::default() });
             }
+            rows.extend(all.iter().map(|e| SettingRow {
+                kind: RowKind::Extension,
+                key: format!("ext-{}", e.id).into(),
+                value: format!("bar-{}", e.id).into(),
+                title: e.name.as_str().into(),
+                desc: e.detail.as_str().into(),
+                index: e.on as i32,
+                pinned: toolbar.contains(&e.id),
+                picture: picture(e),
+                ..Default::default()
+            }));
             if developer {
                 let desc = "For extensions you are working on. Only add ones you trust.";
                 rows.push(SettingRow { kind: RowKind::Secondary, key: "load-extension".into(), title: "Load from a folder".into(), desc: desc.into(), value: "Choose".into(), ..Default::default() });
             }
             section.rows = ModelRc::new(VecModel::from(rows));
-            page.sections.set_row_data(i, section);
-        }
-        for (i, mut section) in page.sections.iter().enumerate().filter(|(_, s)| s.title == "IN THE TOOLBAR") {
-            let about = SettingRow { kind: RowKind::Info, title: format!("Buttons for {space}. Every Space has its own choice.").into(), ..Default::default() };
-            let button = |e: &Extension| SettingRow {
-                kind: RowKind::Toggle,
-                key: format!("bar-{}", e.id).into(),
-                title: e.name.as_str().into(),
-                index: toolbar.contains(&e.id) as i32,
-                picture: picture(e),
-                ..Default::default()
-            };
-            section.rows = ModelRc::new(VecModel::from_iter([about].into_iter().chain(all.iter().filter(|e| e.on).map(button))));
             page.sections.set_row_data(i, section);
         }
     }

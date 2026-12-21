@@ -125,7 +125,7 @@ fn install([trackers, ads, banners]: [String; 3]) {
 }
 
 pub fn host_of(url: &str) -> String {
-    Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default()
+    Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())).unwrap_or_default()
 }
 
 /// Pages may only open web addresses. `file:`, `chrome:` and the rest are for the person to type.

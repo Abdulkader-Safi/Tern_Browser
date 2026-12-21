@@ -29,6 +29,7 @@ component Row inherits Rectangle {
     callback changed(int);
     callback action;
     callback remove;
+    callback pin(int);
 
     HorizontalLayout {
         padding: 14px;
@@ -117,6 +118,34 @@ component Row inherits Rectangle {
                 color: Theme.text-secondary;
             }
             if entry.kind == RowKind.kbd: Kbd { keys: entry.value; }
+        }
+        if entry.kind == RowKind.columns: HorizontalLayout {
+            for name in ["Toolbar", "On", "Delete"]: SmallLabel {
+                width: name == "Delete" ? 52px : 72px;
+                text: name;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if entry.kind == RowKind.extension: HorizontalLayout {
+            Rectangle {
+                width: 72px;
+                Toggle {
+                    on: entry.pinned && entry.index == 1;
+                    enabled: entry.index == 1;
+                    label: "Button for " + entry.title + " in the toolbar";
+                    toggled => { root.pin(entry.pinned ? 0 : 1); }
+                }
+            }
+            Rectangle {
+                width: 72px;
+                Toggle { on: entry.index == 1; label: entry.title + " on"; toggled => { root.changed(1 - entry.index); } }
+            }
+            Rectangle {
+                width: 52px;
+                IconButton { icon: Icons.trash; size: 16px; label: "Delete " + entry.title; clicked => { root.action(); } }
+            }
         }
         if entry.removable: VerticalLayout {
             alignment: center;
@@ -278,6 +307,7 @@ export component SettingsView inherits Rectangle {
                                     changed(index) => { Settings.changed(row.key, index); }
                                     action => { Settings.action(row.key); }
                                     remove => { Settings.action("remove-" + row.key); }
+                                    pin(index) => { Settings.changed(row.value, index); }
                                 }
                             }
                         }

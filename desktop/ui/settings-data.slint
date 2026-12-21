@@ -1,6 +1,7 @@
 import { Icons, IconSource } from "icons.slint";
 
-export enum RowKind { toggle, select, segmented, accent, radio, primary, secondary, ghost, danger, info, kbd }
+// `extension` is a line of the extensions table, `columns` names its columns.
+export enum RowKind { toggle, select, segmented, accent, radio, primary, secondary, ghost, danger, info, kbd, extension, columns }
 
 // `index` is the chosen option, or 0/1 for a toggle. `key` names the saved value.
 export struct SettingRow {
@@ -15,6 +16,8 @@ export struct SettingRow {
     icon: IconSource,
     // An extension's own icon.
     picture: image,
+    // An extension with a button in the toolbar. `value` is the key for that.
+    pinned: bool,
     // Has an x, which sends "remove-" and the key.
     removable: bool,
     // Designed but not working yet. Set from the list in settings.rs.
@@ -176,7 +179,6 @@ export global Settings {
                 { kind: RowKind.primary, key: "web-store", title: "Chrome Web Store", desc: "What you add goes to all your Spaces. Each one keeps its own logins.", value: "Open store" },
             ] },
             { title: "INSTALLED", rows: [ { kind: RowKind.info, title: "No extensions installed" } ] },
-            { title: "IN THE TOOLBAR", rows: [ { kind: RowKind.info, title: "Extensions you add can have a button here." } ] },
             { title: "OPTIONS", rows: [
                 { kind: RowKind.toggle, key: "extensions-private", title: "Allow extensions in private windows", desc: "You can still allow single extensions one by one." },
                 { kind: RowKind.toggle, key: "extensions-dev", title: "Developer mode", desc: "Load extensions from a folder. They are off while this is off." },
