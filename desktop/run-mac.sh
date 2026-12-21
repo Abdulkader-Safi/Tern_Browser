@@ -73,9 +73,13 @@ for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
     cp "target/$profile/tern_helper" "$helper/MacOS/$name"
 done
 
-# macOS refuses to start a bundle without a valid signature. "-" signs for this
-# computer only. Sharing the app needs a Developer ID and notarization.
-sign() { codesign --force --sign - "$@" 2>&1 | grep -v 'replacing existing signature' || true; }
+# macOS refuses to start a bundle without a valid signature. The keychain trusts an app by its
+# signature, so "-" (a new one each build) makes it ask for the password after every build.
+# A signing certificate keeps the signature the same: a Developer ID or an Apple Development one,
+# or the one in TERN_SIGN_IDENTITY. Sharing the app needs a Developer ID and notarization.
+identity=${TERN_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -E '"(Developer ID Application|Apple Development):' | awk '{print $2}')}
+identity=${identity:--}
+sign() { codesign --force --sign "$identity" "$@" 2>&1 | grep -v 'replacing existing signature' || true; }
 codesign --verify "$contents/Frameworks/$framework" 2>/dev/null || sign --deep "$contents/Frameworks/$framework"
 for helper in "$contents/Frameworks/"*.app; do sign "$helper"; done
 sign "$app"
