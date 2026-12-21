@@ -822,8 +822,13 @@ impl State {
         }
         tab.title = self.source().extensions.iter().flatten().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default();
         tab.url = url.into();
-        if let Some(frame) = tab.browser.as_ref().and_then(|b| b.main_frame()) {
-            frame.load_url(Some(&url.into()));
+        if let Some(browser) = &tab.browser {
+            // In Chrome a side panel is no tab, and some panels check that before they start.
+            let source = "if (globalThis.chrome?.tabs) chrome.tabs.getCurrent = done => done ? done() : Promise.resolve();";
+            engine::tell(browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source}));
+            if let Some(frame) = browser.main_frame() {
+                frame.load_url(Some(&url.into()));
+            }
         }
         self.split = Some(self.add(tab, true));
     }
