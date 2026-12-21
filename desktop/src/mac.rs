@@ -1,7 +1,8 @@
 //! Chromium needs an `NSApplication` that can say whether it is handling an event.
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
-use objc2::{DefinedClass, define_class, extern_methods, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
+use objc2::{DefinedClass, class, define_class, extern_methods, msg_send, rc::Retained, runtime::{AnyObject, Bool}, sel};
+use objc2_foundation::NSString;
 use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSWindow};
 use std::cell::Cell;
 
@@ -29,6 +30,31 @@ define_class!(
             if menu.is_some_and(crate::menus::is_ours) {
                 let _: () = unsafe { msg_send![super(self), setMainMenu: menu] };
             }
+        }
+
+        // Links from other apps, and web pages opened from Finder.
+        #[unsafe(method(openLink:withReply:))]
+        fn open_link(&self, event: &AnyObject, _reply: &AnyObject) {
+            let links: Vec<String> = unsafe {
+                let Some(direct): Option<Retained<AnyObject>> = msg_send![event, paramDescriptorForKeyword: DIRECT] else { return };
+                let id: u32 = msg_send![event, eventID];
+                if id == GET_URL {
+                    let text: Option<Retained<NSString>> = msg_send![&*direct, stringValue];
+                    text.map(|t| t.to_string()).into_iter().collect()
+                } else {
+                    let count: isize = msg_send![&*direct, numberOfItems];
+                    (1..=count).filter_map(|i| {
+                        let item: Option<Retained<AnyObject>> = msg_send![&*direct, descriptorAtIndex: i];
+                        let url: Option<Retained<AnyObject>> = msg_send![&*item?, fileURLValue];
+                        let text: Option<Retained<NSString>> = msg_send![&*url?, absoluteString];
+                        text.map(|t| t.to_string())
+                    }).collect()
+                }
+            };
+            for link in links {
+                crate::engine::send(crate::engine::Event::OpenLink(link));
+            }
+            let _: () = unsafe { msg_send![self, activateIgnoringOtherApps: true] };
         }
 
         // The default ends the process on the spot, before Chromium can save cookies.
@@ -62,9 +88,53 @@ impl TernApplication {
     }
 }
 
+const DIRECT: u32 = u32::from_be_bytes(*b"----");
+const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+
 /// Must run before anything else asks for the shared application.
 pub fn create_application() {
     let _ = TernApplication::shared();
+    listen_for_links();
+}
+
+/// Before the app starts, so the link that starts Tern arrives too, and again once it runs,
+/// because starting puts the system's own handler for files back.
+pub fn listen_for_links() {
+    let app = TernApplication::shared();
+    unsafe {
+        let events: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        for (kind, id) in [(*b"GURL", *b"GURL"), (*b"aevt", *b"odoc")] {
+            let _: () = msg_send![&*events, setEventHandler: &*app, andSelector: sel!(openLink:withReply:), forEventClass: u32::from_be_bytes(kind), andEventID: u32::from_be_bytes(id)];
+        }
+    }
+}
+
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
+    fn LSSetDefaultHandlerForURLScheme(scheme: &NSString, bundle: &NSString) -> i32;
+    fn LSCopyDefaultHandlerForURLScheme(scheme: &NSString) -> *mut NSString;
+}
+
+fn bundle() -> Option<Retained<NSString>> {
+    unsafe {
+        let main: Retained<AnyObject> = msg_send![class!(NSBundle), mainBundle];
+        msg_send![&*main, bundleIdentifier]
+    }
+}
+
+/// Asks macOS to send web links to Tern. macOS asks the person first.
+pub fn make_default_browser() {
+    let Some(me) = bundle() else { return };
+    for scheme in ["http", "https"] {
+        unsafe { LSSetDefaultHandlerForURLScheme(&NSString::from_str(scheme), &me) };
+    }
+}
+
+pub fn is_default_browser() -> bool {
+    let Some(me) = bundle() else { return false };
+    // SAFETY: a Copy function hands over a string we now own, or null.
+    let now = unsafe { Retained::from_raw(LSCopyDefaultHandlerForURLScheme(&NSString::from_str("http"))) };
+    now.is_some_and(|now| now.to_string().eq_ignore_ascii_case(&me.to_string()))
 }
 
 /// Hides the window this view is in for good.

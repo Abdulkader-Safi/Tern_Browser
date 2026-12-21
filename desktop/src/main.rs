@@ -70,6 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = std::env::var_os("TERN_SNAPSHOTS") {
         snapshots::run(&window, dir.into());
     }
+    #[cfg(target_os = "macos")]
+    slint::Timer::single_shot(std::time::Duration::ZERO, mac::listen_for_links);
     let result = window.run();
     app.quit();
     Ok(result?)

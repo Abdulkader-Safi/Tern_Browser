@@ -56,6 +56,8 @@ fi
 cp assets/app-icon.icns "$contents/Resources/Tern.icns"
 plist "$contents" Tern app.tern.browser "<key>CFBundleIconFile</key><string>Tern</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web address</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
+<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Web page</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array></dict></array>
 <key>NSCameraUsageDescription</key><string>A site you allowed wants to use the camera.</string>
 <key>NSMicrophoneUsageDescription</key><string>A site you allowed wants to use the microphone.</string>
 <key>NSLocationUsageDescription</key><string>A site you allowed wants to know where you are.</string>"

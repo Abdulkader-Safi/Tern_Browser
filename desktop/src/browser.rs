@@ -2638,6 +2638,13 @@ impl App {
             #[cfg(target_os = "macos")]
             _ if key.starts_with("sign-ins-") => self.import_sign_ins(key[9..].parse().unwrap_or(0)),
             "load-extension" => extensions::load(self.with(|_, s| s.source().folder)),
+            #[cfg(target_os = "macos")]
+            "make-default" => {
+                crate::mac::make_default_browser();
+                if !crate::mac::is_default_browser() {
+                    self.notice("Choose Tern in the box macOS shows");
+                }
+            }
             "web-store" => self.navigate("https://chromewebstore.google.com/", true),
             _ if key.starts_with("ext-") => {
                 let over = native_view(&self.window.unwrap());
@@ -2981,6 +2988,12 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             if let Some(tab) = s.tab(id) {
                 tab.upgraded = url;
             }
+        }
+        Event::OpenLink(url) => {
+            leave_popup(&ui);
+            let tab = s.new_tab(PageKind::Web, &url, &shield::host_of(&url));
+            let id = s.add(tab, false);
+            s.select(id);
         }
         Event::Open { from, url, background } => {
             let next = s.option("new-tab-position") == 0;

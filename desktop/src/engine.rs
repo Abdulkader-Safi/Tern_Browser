@@ -24,6 +24,8 @@ pub type TabId = i32;
 
 pub enum Event {
     ContextReady(usize),
+    /// Another app asked to open this address, as the default browser.
+    OpenLink(String),
     Created(TabId, Browser),
     /// With Chromium's number for the browser, because a tab can get a new one.
     Closed(TabId, i32),

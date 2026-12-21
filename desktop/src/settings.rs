@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 /// Options that do something today. Every other one is shown as "Not available yet".
 const WORKING: &[&str] = &[
-    "startup", "start-pinned", "start-continue", "start-report",
+    "make-default", "startup", "start-pinned", "start-continue", "start-report",
     "theme", "accent", "tab-layout", "sidebar-side", "compact", "full-address", "zoom", "font-size",
     "archive-after", "keep-media", "new-tab-position", "after-close", "space-cookies",
     "search-engine", "result-tabs", "result-history", "result-bookmarks", "result-actions", "result-calculator",
