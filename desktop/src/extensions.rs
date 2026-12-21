@@ -57,6 +57,20 @@ pub enum Want {
     Panel(String),
     /// Chromium is about to ask the person something for it, or is done.
     Question(bool),
+    /// Put these tabs, by target, in this group, or in a new one. The answer is its number.
+    Group(Vec<String>, Option<u32>),
+    Ungroup(Vec<String>),
+    /// Change the name, colour or collapsed state of a group, as `chrome.tabGroups.update` has them.
+    Update(u32, serde_json::Value),
+}
+
+/// A tab group as extensions see it. `targets` are what DevTools calls its tabs.
+pub struct Group {
+    pub id: u32,
+    pub title: String,
+    pub color: &'static str,
+    pub collapsed: bool,
+    pub targets: Vec<String>,
 }
 
 #[derive(Default)]
@@ -70,6 +84,9 @@ struct Helper {
     parts: Vec<Part>,
     /// See `tab_numbers`.
     numbers: Vec<i64>,
+    /// Which number Chromium gave which target.
+    targets: Vec<(i64, String)>,
+    groups: Vec<Group>,
     target: String,
     /// What was last given to `tabs_changed`.
     tabs: String,
@@ -214,7 +231,7 @@ pub fn remove(folder: usize, id: &str, over: sys::cef_window_handle_t) {
 fn tab_numbers(target: &str) -> String {
     format!(
         "chrome.debugger.getTargets().then(all => [(all.find(t => t.id == {target:?}) || {{}}).tabId || 0, \
-         ...all.filter(t => t.tabId && t.id != {target:?} && /^https?:/.test(t.url)).map(t => t.tabId)])"
+         all.filter(t => t.tabId && /^https?:/.test(t.url)).map(t => [t.tabId, t.id])])"
     )
 }
 
@@ -223,19 +240,24 @@ pub fn numbers(folder: usize) -> Vec<i64> {
     HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(|h| h.numbers.clone())).filter(|n| !n.is_empty()).unwrap_or(vec![0])
 }
 
+/// What the extensions of this folder know about its tabs, for `tabs_script`.
+pub fn tabs(folder: usize) -> serde_json::Value {
+    HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(Helper::state)).unwrap_or_else(|| serde_json::json!({"numbers": [0]}))
+}
+
 /// Chromium finds our tabs by number, but leaves them out of every list, because they are
 /// in no window it knows. This puts them back, and tells the extension what changed.
-pub fn tabs_script(numbers: &[i64]) -> String {
-    format!("{}({})", include_str!("../assets/tabs.js").trim_end().trim_end_matches(';'), serde_json::json!(numbers))
+pub fn tabs_script(state: &serde_json::Value) -> String {
+    format!("{}({state})", include_str!("../assets/tabs.js").trim_end().trim_end_matches(';'))
 }
 
 /// Call with everything extensions may notice about the tabs of this folder. `target` is what
 /// DevTools calls the one on screen.
-pub fn tabs_changed(folder: usize, target: &str, all: String) {
+pub fn tabs_changed(folder: usize, target: &str, all: String, groups: Vec<Group>) {
     HELPERS.with_borrow_mut(|helpers| {
         let Some(helper) = helpers.iter_mut().find(|h| h.folder == folder) else { return };
         if helper.tabs != all {
-            (helper.tabs, helper.target) = (all, target.into());
+            (helper.tabs, helper.target, helper.groups) = (all, target.into(), groups);
             helper.ask_numbers();
         }
     });
@@ -276,8 +298,16 @@ impl Helper {
 
     fn tell_numbers(&self, part: &Part) {
         if !part.session.is_empty() && part.id != BRIDGE {
-            self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.numbers)}));
+            self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.state())}));
         }
+    }
+
+    /// The numbers, the one on screen first, and the groups with the numbers of their tabs.
+    fn state(&self) -> serde_json::Value {
+        let number = |target: &String| self.targets.iter().find(|(_, t)| t == target).map(|(n, _)| *n);
+        let groups: Vec<_> = self.groups.iter().map(|g| serde_json::json!({"id": g.id, "title": g.title, "color": g.color, "collapsed": g.collapsed})).collect();
+        let member: Vec<_> = self.groups.iter().flat_map(|g| g.targets.iter().filter_map(number).map(|n| serde_json::json!([n, g.id]))).collect();
+        serde_json::json!({"numbers": self.numbers, "groups": groups, "member": member})
     }
 
     // ponytail: a worker never sleeps while DevTools is connected to it, which costs some memory.
@@ -310,7 +340,7 @@ impl Helper {
                 // A page may still be blank, and can be loaded again.
                 if params["targetInfo"]["type"] == "page" {
                     self.tell(Some(&self.parts[at].session), 0, "Page.enable", serde_json::json!({}));
-                    self.tell(Some(&self.parts[at].session), 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": tabs_script(&self.numbers)}));
+                    self.tell(Some(&self.parts[at].session), 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": tabs_script(&self.state())}));
                 }
                 self.tell_numbers(&self.parts[at]);
                 if self.parts[at].id == BRIDGE {
@@ -325,9 +355,17 @@ impl Helper {
                 let id = part.id.clone();
                 let wish: serde_json::Value = serde_json::from_str(params["payload"].as_str()?).ok()?;
                 let question = wish["question"].as_bool().map(Want::Question);
+                // Extensions name tabs by number, and Tern by target.
+                let targets = |numbers: &serde_json::Value| -> Vec<String> {
+                    numbers.as_array().into_iter().flatten().filter_map(|n| self.targets.iter().find(|(m, _)| n.as_i64() == Some(*m))).map(|(_, t)| t.clone()).collect()
+                };
+                let group = |n: &serde_json::Value| n.as_u64().map(|n| n as u32);
                 let what = match (wish["capture"].as_str(), wish["panel"].as_str()) {
                     (Some(format), _) => Want::Capture(if format == "png" { "png" } else { "jpeg" }.into(), wish["quality"].as_i64().unwrap_or(92).clamp(0, 100)),
                     (_, Some(url)) if owner(url) == Some(&id) => Want::Panel(url.into()),
+                    _ if wish["group"].is_object() => Want::Group(targets(&wish["group"]["tabIds"]), group(&wish["group"]["groupId"])),
+                    _ if wish["ungroup"].is_array() => Want::Ungroup(targets(&wish["ungroup"])),
+                    _ if wish["update"].is_number() => Want::Update(group(&wish["update"])?, wish["change"].clone()),
                     _ => question?,
                 };
                 return Some(Ask { id, session: part.session.clone(), call: wish["call"].as_i64()?, what });
@@ -341,8 +379,11 @@ impl Helper {
                     self.tell(None, 0, "Target.setDiscoverTargets", serde_json::json!({"discover": true}));
                 }
                 NUMBERS if self.parts.iter().any(|p| p.id == BRIDGE && message["sessionId"] == p.session.as_str()) => {
-                    let all = message["result"]["result"]["value"].as_array()?;
-                    self.numbers = all.iter().filter_map(|n| n.as_i64()).collect();
+                    let value = &message["result"]["result"]["value"];
+                    let pairs = value[1].as_array()?.iter().filter_map(|p| Some((p[0].as_i64()?, p[1].as_str()?.to_string())));
+                    self.targets = pairs.collect();
+                    let shown = value[0].as_i64().unwrap_or(0);
+                    self.numbers = std::iter::once(shown).chain(self.targets.iter().map(|(n, _)| *n).filter(|&n| n != shown)).collect();
                     self.parts.iter().for_each(|p| self.tell_numbers(p));
                 }
                 _ => {}

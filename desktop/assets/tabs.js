@@ -1,6 +1,6 @@
 // Runs in the workers and pages of extensions. See `tabs_script` in src/extensions.rs.
-(numbers => {
-    if (globalThis.ternTabs) return ternTabs(numbers);
+(state => {
+    if (globalThis.ternTabs) return ternTabs(state);
     const tabs = globalThis.chrome?.tabs;
     if (!tabs) return;
 
@@ -9,11 +9,9 @@
     const CURRENT = chrome.windows?.WINDOW_ID_CURRENT ?? -2;
     const get = tabs.get.bind(tabs);
     let active = 0, ids = [], known = null;
-    // Tab groups, which Chromium cannot make for tabs in no window. Kept here.
-    // ponytail: each part of the extension has its own copy, and the worker is the one that
-    // makes groups. Share them through Tern if a page of an extension needs them too.
-    const NONE = -1, groups = new Map(), member = new Map();
-    let lastGroup = 0;
+    // Tab groups, which Chromium cannot make for tabs in no window. Tern keeps them.
+    const NONE = -1;
+    let groups = new Map(), member = new Map();
 
     const both = make => (...all) => {
         const done = typeof all.at(-1) == 'function' ? all.pop() : null;
@@ -65,64 +63,45 @@
     };
     const COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
     const tabGroups = globalThis.chrome.tabGroups || (chrome.tabGroups = {});
+    // Chromium's own events if it has them, since a worker may listen before this runs.
     Object.assign(tabGroups, {
         TAB_GROUP_ID_NONE: NONE,
         Color: Object.fromEntries(COLORS.map(c => [c.toUpperCase(), c])),
-        onCreated: event(), onUpdated: event(), onRemoved: event(), onMoved: event(),
+        ...Object.fromEntries(['onCreated', 'onUpdated', 'onRemoved', 'onMoved'].map(name => [name, tabGroups[name] || event()])),
     });
     const group = id => {
         const found = groups.get(id);
         if (!found) throw new Error(`No group with id: ${id}.`);
         return {...found};
     };
-    const tell = async id => {
-        const tab = await get(id).then(ours).catch(() => null);
-        if (tab) tabs.onUpdated.dispatch(id, {groupId: tab.groupId}, tab);
-    };
-    const leave = id => {
-        const was = member.get(id);
-        member.delete(id);
-        if (was !== undefined && ![...member.values()].includes(was)) {
-            const gone = groups.get(was);
-            groups.delete(was);
-            tabGroups.onRemoved.dispatch(gone);
-        }
-        return was;
+    // Tern keeps the groups, and the next list from it shows what changed.
+    const until = async done => {
+        for (let i = 0; i < 40 && !done(); i++) await new Promise(next => setTimeout(next, 50));
     };
     tabGroups.get = both(async id => group(id));
     tabGroups.query = both(async (want = {}) => [...groups.values()].filter(g => Object.keys(want).every(k => k == 'windowId' ? [WINDOW, CURRENT].includes(want[k]) : g[k] === want[k])).map(g => ({...g})));
     tabGroups.update = both(async (id, change = {}) => {
         group(id);
-        Object.assign(groups.get(id), Object.fromEntries(Object.entries(change).filter(([k]) => ['title', 'color', 'collapsed'].includes(k))));
-        tabGroups.onUpdated.dispatch(group(id));
+        await ask({update: id, change});
+        await until(() => Object.keys(change).every(k => !['title', 'color', 'collapsed'].includes(k) || groups.get(id)?.[k] === change[k]));
         return group(id);
     });
+    // ponytail: Tern decides where a group goes.
     tabGroups.move = both(async id => group(id));
     tabs.group = both(async ({tabIds, groupId} = {}) => {
         const list = [tabIds].flat();
         for (const id of list) {
             if (!ids.includes(id)) throw new Error(`No tab with id: ${id}.`);
         }
-        let id = groupId;
-        if (id === undefined) {
-            id = ++lastGroup;
-            groups.set(id, {id, title: '', color: COLORS[(id - 1) % COLORS.length], collapsed: false, windowId: WINDOW});
-            tabGroups.onCreated.dispatch(group(id));
-        }
-        group(id);
-        for (const tab of list) {
-            if (member.get(tab) !== id) {
-                leave(tab);
-                member.set(tab, id);
-                await tell(tab);
-            }
-        }
+        if (groupId !== undefined) group(groupId);
+        const id = Number(await ask({group: {tabIds: list, groupId}}));
+        await until(() => groups.has(id) && list.every(tab => member.get(tab) === id));
         return id;
     });
     tabs.ungroup = both(async tabIds => {
-        for (const tab of [tabIds].flat()) {
-            if (leave(tab) !== undefined) await tell(tab);
-        }
+        const list = [tabIds].flat();
+        await ask({ungroup: list});
+        await until(() => list.every(tab => !member.has(tab)));
     });
 
     // The side panel is a page of its own in Tern, so Chromium calls it a tab. Chrome gives a
@@ -203,33 +182,43 @@
     }
 
     let turn = Promise.resolve();
-    const change = async numbers => {
-        const before = active;
+    const take = ({numbers, groups: all = [], member: pairs = []}) => {
         active = numbers[0] || 0;
         ids = numbers.filter(Boolean).sort((a, b) => a - b);
+        const before = groups;
+        groups = new Map(all.map(g => [g.id, {...g, windowId: WINDOW}]));
+        member = new Map(pairs);
+        return before;
+    };
+    const change = async state => {
+        const [before, oldGroups] = [active, take(state)];
         const [old, now] = [known, new Map((await find()).map(tab => [tab.id, tab]))];
         known = now;
         if (!old) return;
+        for (const [id, g] of groups) {
+            const last = oldGroups.get(id);
+            if (!last) tabGroups.onCreated.dispatch({...g});
+            else if (['title', 'color', 'collapsed'].some(k => g[k] !== last[k])) tabGroups.onUpdated.dispatch({...g});
+        }
         for (const id of old.keys()) {
-            if (!now.has(id)) {
-                leave(id);
-                tabs.onRemoved.dispatch(id, {windowId: WINDOW, isWindowClosing: false});
-            }
+            if (!now.has(id)) tabs.onRemoved.dispatch(id, {windowId: WINDOW, isWindowClosing: false});
         }
         for (const [id, tab] of now) {
             const last = old.get(id);
             if (!last) tabs.onCreated.dispatch(tab);
             const changed = {};
-            for (const key of ['status', 'url', 'title', 'favIconUrl', 'audible']) {
-                if (tab[key] !== undefined && tab[key] !== last?.[key]) changed[key] = tab[key];
+            for (const key of ['status', 'url', 'title', 'favIconUrl', 'audible', 'groupId']) {
+                if (tab[key] !== undefined && tab[key] !== last?.[key] && (last || key != 'groupId')) changed[key] = tab[key];
             }
             if (Object.keys(changed).length) tabs.onUpdated.dispatch(id, changed, tab);
         }
+        for (const [id, g] of oldGroups) {
+            if (!groups.has(id)) tabGroups.onRemoved.dispatch({...g});
+        }
         if (active && active != before) tabs.onActivated.dispatch({tabId: active, windowId: WINDOW});
     };
-    globalThis.ternTabs = numbers => { turn = turn.then(() => change(numbers)).catch(() => {}); };
+    globalThis.ternTabs = state => { turn = turn.then(() => change(state)).catch(() => {}); };
     // The list is there at once, for a script that asks before anything else has happened.
-    active = numbers[0] || 0;
-    ids = numbers.filter(Boolean).sort((a, b) => a - b);
-    ternTabs(numbers);
+    take(state);
+    ternTabs(state);
 });

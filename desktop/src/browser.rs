@@ -503,6 +503,11 @@ impl State {
         blank_tab(kind, url, title, zoom)
     }
 
+    /// Unique in all Spaces, because extensions of Spaces that share cookies see all their groups.
+    fn new_group_id(&self) -> u32 {
+        self.spaces.iter().flat_map(|s| &s.groups).map(|g| g.id).max().unwrap_or(0) + 1
+    }
+
     /// Adds a tab to the current Space and returns its number.
     fn add(&mut self, tab: Tab, next_to_active: bool) -> TabId {
         let id = tab.id;
@@ -846,8 +851,45 @@ impl State {
     fn answer_extension(&mut self, folder: usize, ask: extensions::Ask, window: cef::sys::cef_window_handle_t) {
         let no = |why| extensions::answer(folder, &ask.session, ask.call, Err(why));
         let Some(extension) = self.source().extensions.iter().flatten().find(|e| e.id == ask.id).filter(|_| self.source().folder == folder) else { return no("This Space is not on screen") };
-        let (everywhere, when_pressed, panels) = (extension.may("<all_urls>"), extension.may("activeTab"), extension.may("sidePanel"));
+        let (everywhere, when_pressed, panels, groups) = (extension.may("<all_urls>"), extension.may("activeTab"), extension.may("sidePanel"), extension.may("tabGroups"));
+        // ponytail: only tabs of the Space on screen, though with shared cookies extensions see all.
+        let space = self.space;
+        let ours = |s: &SpaceTabs, targets: &[String]| -> Vec<TabId> { s.tabs.iter().filter(|t| t.target.as_ref().is_some_and(|n| targets.contains(n))).map(|t| t.id).collect() };
         match ask.what {
+            extensions::Want::Group(targets, group) => {
+                let tabs = ours(&self.spaces[space], &targets);
+                if tabs.is_empty() || tabs.len() < targets.len() {
+                    return no("No such tab in this Space");
+                }
+                if group.is_some_and(|g| !self.spaces[space].groups.iter().any(|x| x.id == g)) {
+                    return no("No group with that id");
+                }
+                let id = group.unwrap_or_else(|| self.new_group_id());
+                self.spaces[space].group(&tabs, id);
+                self.dirty = true;
+                extensions::answer(folder, &ask.session, ask.call, Ok(&id.to_string()));
+            }
+            extensions::Want::Ungroup(targets) => {
+                let tabs = ours(&self.spaces[space], &targets);
+                self.spaces[space].tabs.iter_mut().filter(|t| tabs.contains(&t.id)).for_each(|t| t.group = 0);
+                self.dirty = true;
+                extensions::answer(folder, &ask.session, ask.call, Ok(""));
+            }
+            extensions::Want::Update(..) if !groups => no("The tabGroups permission is missing"),
+            extensions::Want::Update(id, change) => {
+                let Some(group) = self.spaces[space].groups.iter_mut().find(|g| g.id == id) else { return no("No group with that id") };
+                if let Some(title) = change["title"].as_str() {
+                    group.name = title.into();
+                }
+                if let Some(at) = GROUP_COLOR_NAMES.iter().position(|c| change["color"] == *c) {
+                    group.color = at;
+                }
+                if let Some(collapsed) = change["collapsed"].as_bool() {
+                    group.collapsed = collapsed;
+                }
+                self.dirty = true;
+                extensions::answer(folder, &ask.session, ask.call, Ok(""));
+            }
             extensions::Want::Question(open) => {
                 extensions::question(folder, open.then_some(window));
                 extensions::answer(folder, &ask.session, ask.call, Ok(""));
@@ -886,6 +928,7 @@ impl State {
         let (id, _, site) = &self.granted;
         let asks = self.source().extensions.iter().flatten().any(|e| e.id == *id && e.may("activeTab") && !e.may("<all_urls>"));
         let site = (asks && shield::is_web(site)).then(|| site.clone());
+        let folder = self.source().folder;
         let Some(press) = &mut self.press else { return };
         let Some(browser) = press.tab.browser.clone().filter(|_| !press.tab.loading && press.tab.opened) else { return };
         let (tab, home) = (press.tab.id, format!("chrome-extension://{}/", press.id));
@@ -893,7 +936,7 @@ impl State {
             Step::Extension if press.tab.url.starts_with(&home) => {
                 // This makes sure we hear about the worker.
                 engine::evaluate(tab, &browser, 0, "0");
-                let source = extensions::tabs_script(&press.numbers);
+                let source = extensions::tabs_script(&extensions::tabs(folder));
                 engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
                 engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source}));
                 if let Goal::Panel(url) = press.goal.clone() {
@@ -931,8 +974,14 @@ impl State {
                 continue;
             }
             let active = if self.context_for(self.space) == source { self.web_tab(current) } else { self.spaces[source].active };
-            let (mut target, mut all) = (String::new(), String::new());
+            let (mut target, mut all, mut groups) = (String::new(), String::new(), Vec::new());
             for space in (0..self.spaces.len()).filter(|i| self.context_for(*i) == source).collect::<Vec<_>>() {
+                for g in &self.spaces[space].groups {
+                    let targets: Vec<String> = self.spaces[space].tabs.iter().filter(|t| t.group == g.id).filter_map(|t| t.target.clone().filter(|n| !n.is_empty())).collect();
+                    let color = GROUP_COLOR_NAMES[g.color.min(GROUP_COLOR_NAMES.len() - 1)];
+                    all += &format!("group {} {} {color} {} {targets:?}\n", g.id, g.name, g.collapsed);
+                    groups.push(extensions::Group { id: g.id, title: g.name.clone(), color, collapsed: g.collapsed, targets });
+                }
                 for tab in self.spaces[space].tabs.iter_mut().filter(|t| shield::is_web(&t.url)) {
                     let Some(browser) = &tab.browser else { continue };
                     let name = tab.target.get_or_insert_with(|| {
@@ -947,7 +996,7 @@ impl State {
                     all += &format!("{name} {} {} {}\n", tab.url, tab.title, tab.loading);
                 }
             }
-            extensions::tabs_changed(self.spaces[source].folder, &target, format!("{target}\n{all}"));
+            extensions::tabs_changed(self.spaces[source].folder, &target, format!("{target}\n{all}"), groups);
         }
     }
 
@@ -1031,14 +1080,12 @@ impl SpaceTabs {
         self.groups.retain(|g| self.tabs.iter().any(|t| t.group == g.id));
     }
 
-    /// Puts these tabs in the group `id`, or in a new one with a colour no other group here has.
-    fn group(&mut self, tabs: &[TabId], id: Option<u32>) -> u32 {
-        let id = id.unwrap_or_else(|| {
-            let id = self.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+    /// Puts these tabs in group `id`. A new one gets a colour no other group here has.
+    fn group(&mut self, tabs: &[TabId], id: u32) {
+        if !self.groups.iter().any(|g| g.id == id) {
             let color = (1..GROUP_COLORS.len()).chain([0]).find(|c| self.groups.iter().all(|g| g.color != *c)).unwrap_or(id as usize % GROUP_COLORS.len());
             self.groups.push(TabGroup { id, name: String::new(), color, collapsed: false });
-            id
-        });
+        }
         // They go after the tabs already in it.
         for &tab in tabs {
             let Some(from) = self.tabs.iter().position(|t| t.id == tab) else { continue };
@@ -1048,7 +1095,6 @@ impl SpaceTabs {
             self.tabs.insert(at, moved);
         }
         self.fix_groups();
-        id
     }
 
     fn clear_cookies(&self) {
@@ -2302,9 +2348,10 @@ impl App {
             }
             MenuAction::Group(ids, group) => {
                 let (id, new) = self.with(|_, s| {
-                    let space = s.space;
+                    let (space, id) = (s.space, group.unwrap_or_else(|| s.new_group_id()));
+                    s.spaces[space].group(&ids, id);
                     s.dirty = true;
-                    (s.spaces[space].group(&ids, group), group.is_none())
+                    (id, group.is_none())
                 });
                 self.sync();
                 // A new group asks for its name, as in Chrome.
@@ -3228,9 +3275,10 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
         }
         Event::Evaluated { .. } => {}
         Event::Worker(tab, session) => {
+            let folder = s.source().folder;
             let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab && p.worker.is_empty()) else { return };
             if let Some(browser) = &press.tab.browser {
-                let params = serde_json::json!({"expression": extensions::tabs_script(&press.numbers)});
+                let params = serde_json::json!({"expression": extensions::tabs_script(&extensions::tabs(folder))});
                 engine::tell(browser, Some(&session), 0, "Runtime.evaluate", params);
             }
             press.worker = session;
@@ -3744,7 +3792,8 @@ mod tests {
         assert_eq!(space.tabs.iter().map(|t| t.group).collect::<Vec<_>>(), [1, 1, 0, 0, 2]);
         assert_eq!(space.groups.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2]);
         // A new group goes where its first tab was, and gets a colour no other group has.
-        let new = space.group(&[ids[3], ids[1]], None);
+        let new = 7;
+        space.group(&[ids[3], ids[1]], new);
         assert_eq!(space.tabs.iter().map(|t| t.group).collect::<Vec<_>>(), [1, 1, new, new, 2]);
         assert!(space.groups.iter().filter(|g| g.id != new).all(|g| g.color != space.groups.last().unwrap().color));
     }
