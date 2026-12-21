@@ -62,22 +62,46 @@ export component AppWindow inherits Window {
                     padding-left: (root.vertical && !Browser.sidebar-right) || Browser.fullscreen ? 0px : 8px;
                     padding-right: (root.vertical && Browser.sidebar-right) || Browser.fullscreen ? 0px : 8px;
                     if !Browser.fullscreen: Toolbar { }
-                    HorizontalLayout {
-                        spacing: 8px;
+                    panes := HorizontalLayout {
                         vertical-stretch: 1;
                         Pane {
                             pane: 0;
-                            horizontal-stretch: 1;
+                            horizontal-stretch: Browser.split >= 0 ? Browser.split-share : 1;
                             preferred-width: 0px;
                             tab: Browser.tabs[Browser.active];
                             focused: Browser.split >= 0 && Browser.focused-pane == 0;
                             focus-request: root.focus-request;
                         }
+                        // Drag the gap to share the width differently, double-click for half and half.
+                        if Browser.split >= 0 || Browser.has-panel: TouchArea {
+                            width: 8px;
+                            mouse-cursor: ew-resize;
+                            accessible-role: slider;
+                            accessible-label: "Split view divider";
+                            accessible-value: round(Browser.split-share * 100);
+                            double-clicked => {
+                                Browser.split-share = 0.5;
+                                Browser.panel-width = 400px;
+                            }
+                            moved => {
+                                if (self.pressed && Browser.split >= 0) {
+                                    Browser.split-share = clamp((self.x + self.mouse-x - 4px) / (panes.width - 8px), 0.15, 0.85);
+                                } else if (self.pressed) {
+                                    Browser.panel-width = clamp(panes.width - self.x - self.mouse-x - 4px, 300px, panes.width * 0.6);
+                                }
+                            }
+                        }
                         if Browser.split >= 0: Pane {
                             pane: 1;
-                            horizontal-stretch: 1;
+                            horizontal-stretch: 1 - Browser.split-share;
                             preferred-width: 0px;
                             tab: Browser.tabs[Browser.split];
+                            focused: Browser.focused-pane == 1;
+                        }
+                        if Browser.split < 0 && Browser.has-panel: Pane {
+                            pane: 1;
+                            width: Browser.panel-width;
+                            tab: Browser.panel;
                             focused: Browser.focused-pane == 1;
                         }
                     }

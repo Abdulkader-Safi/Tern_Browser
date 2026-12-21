@@ -108,6 +108,12 @@ export global Browser {
     out property <Tab> current: tabs[split >= 0 && focused-pane == 1 ? split : active];
     // Index of the tab in the right-hand pane, or -1.
     in-out property <int> split: -1;
+    // How much of the width the left half of a split view takes.
+    in-out property <float> split-share: 0.5;
+    // The side panel of an extension, on the right where a split view would be.
+    in property <bool> has-panel;
+    in property <Tab> panel;
+    in-out property <length> panel-width: 400px;
     in-out property <int> focused-pane;
     in-out property <Frame> left;
     in-out property <Frame> right;

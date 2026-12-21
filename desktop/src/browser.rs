@@ -237,6 +237,8 @@ pub struct State {
     pins: Vec<Pin>,
     editing: Option<Editing>,
     split: Option<TabId>,
+    /// The side panel of an extension. It shows where a split view would, and is no tab.
+    panel: Option<Tab>,
     /// Closed tabs whose downloads are not done. Chromium reports those through the browser.
     downloading: Vec<(TabId, Browser)>,
     /// Browsers Chromium still has, including ones that are closing.
@@ -433,7 +435,7 @@ impl State {
     }
 
     fn all_tabs(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.spaces.iter_mut().flat_map(|s| &mut s.tabs).chain(self.press.iter_mut().map(|p| &mut p.tab))
+        self.spaces.iter_mut().flat_map(|s| &mut s.tabs).chain(self.press.iter_mut().map(|p| &mut p.tab)).chain(self.panel.iter_mut())
     }
 
     fn tab(&mut self, id: TabId) -> Option<&mut Tab> {
@@ -784,6 +786,10 @@ impl State {
     /// Opens what an extension wants to happen when its button is pressed. `advance_press` goes on.
     fn press_extension(&mut self, id: &str, goal: Goal, window: cef::sys::cef_window_handle_t) {
         self.end_press();
+        // Its button closes its open side panel, as in Chrome.
+        if matches!(goal, Goal::Button) && self.panel.as_ref().is_some_and(|p| p.url.starts_with(&format!("chrome-extension://{id}/"))) {
+            return self.close_panel();
+        }
         if !matches!(goal, Goal::Panel(_)) {
             let page = self.web_tab(self.focused);
             self.granted = (id.into(), page, self.tab(page).map(|t| origin(&t.url)).unwrap_or_default());
@@ -811,18 +817,22 @@ impl State {
         [current, panes[0], panes[1]].into_iter().find(|id| self.tab(*id).is_some_and(|t| shield::is_web(&t.url))).unwrap_or(0)
     }
 
-    /// Puts the page of a press next to the tab on screen, as the side panel `url`.
-    // ponytail: a side panel is a split view, and goes when another tab is chosen. Give it a
-    // place of its own if people use these a lot.
+    fn close_panel(&mut self) {
+        if let Some(id) = self.panel.as_ref().map(|p| p.id) {
+            self.put_to_sleep(id);
+            self.panel = None;
+        }
+    }
+
+    /// Puts the page of a press beside the tabs, as the side panel `url`. It stays when
+    /// another tab is chosen, and only its extension or the close button take it away.
     fn show_panel(&mut self, url: &str) {
         let Some(home) = self.press.as_ref().map(|p| format!("chrome-extension://{}/", p.id)) else { return };
         if !url.starts_with(&home) {
             return self.end_press();
         }
         let Some(Press { mut tab, id, .. }) = self.press.take() else { return };
-        for old in self.tabs().iter().filter(|t| t.url.starts_with(&home) && Some(t.id) == self.split).map(|t| t.id).collect::<Vec<_>>() {
-            self.close(old);
-        }
+        self.close_panel();
         tab.title = self.source().extensions.iter().flatten().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default();
         tab.url = url.into();
         if let Some(browser) = &tab.browser {
@@ -833,7 +843,7 @@ impl State {
                 frame.load_url(Some(&url.into()));
             }
         }
-        self.split = Some(self.add(tab, true));
+        self.panel = Some(tab);
     }
 
     /// An extension asked for something. Its own permissions decide.
@@ -1142,6 +1152,7 @@ impl App {
             pins: store.pinned.clone().unwrap_or_else(standard_pins),
             editing: None,
             split: None,
+            panel: None,
             live: 0,
             downloading: Vec::new(),
             panes: [0; 2],
@@ -1365,7 +1376,7 @@ impl App {
             s.split = None;
         }
 
-        let panes = [s.active(), s.split.unwrap_or(0)];
+        let panes = [s.active(), s.split.or(s.panel.as_ref().map(|p| p.id)).unwrap_or(0)];
         for (pane, id) in panes.into_iter().enumerate() {
             if s.panes[pane] != id {
                 if pane == 0 {
@@ -1389,9 +1400,11 @@ impl App {
         let folders: Vec<_> = s.spaces.iter().map(|space| space.folder).collect();
         let rate = screen_rate(&window);
         let new_rate = engine::set_frame_rate(rate);
-        for space in 0..s.spaces.len() {
-            let source = s.context_for(space);
-            for tab in s.spaces[space].tabs.iter_mut().filter(|t| t.kind == PageKind::Web) {
+        let sources: Vec<_> = (0..s.spaces.len()).map(|space| s.context_for(space)).collect();
+        let here = sources[s.space];
+        let tabs = s.spaces.iter_mut().zip(sources).flat_map(|(space, source)| space.tabs.iter_mut().map(move |t| (source, t)));
+        {
+            for (source, tab) in tabs.chain(s.panel.iter_mut().map(|t| (here, t))).filter(|(_, t)| t.kind == PageKind::Web) {
                 let pane = panes.iter().position(|&id| id == tab.id);
                 let size = sizes[pane.unwrap_or(0)];
                 let shown = pane.is_some();
@@ -1445,9 +1458,12 @@ impl App {
         update(ui.get_tabs(), tabs, |m| ui.set_tabs(m));
         ui.set_active(s.index_of(panes[0]).unwrap_or(0) as i32);
         ui.set_split(s.split.and_then(|id| s.index_of(id)).map_or(-1, |i| i as i32));
-        if s.split.is_none() {
+        if panes[1] == 0 {
             ui.set_focused_pane(0);
         }
+        let panel = s.panel.as_ref().map(|t| ui_tab(s, t, full));
+        ui.set_has_panel(panel.is_some());
+        ui.set_panel(panel.unwrap_or_default());
         if ui.get_space() != s.space as i32 {
             show_extensions(&window, s);
         }
@@ -1455,7 +1471,7 @@ impl App {
         let today = now() - now() % DAY;
         ui.set_archived(s.store.archive.iter().filter(|p| p.time >= today).count() as i32);
 
-        let current = panes[if ui.get_focused_pane() == 1 { 1 } else { 0 }];
+        let current = panes[if ui.get_focused_pane() == 1 && s.split.is_some() { 1 } else { 0 }];
         s.tell_extensions(current);
         let [trackers, ads, fingerprint, banners] = s.tab(current).map_or([0; 4], |t| t.blocked);
         ui.set_counts(ShieldCounts { trackers, ads, fingerprint, banners });
@@ -3299,7 +3315,7 @@ fn page_origin(w: &AppWindow, pane: usize, sizes: [(f32, f32); 2]) -> (f32, f32)
     } else {
         0.0
     };
-    let right_pane = if pane == 0 && ui.get_split() >= 0 { sizes[1].0 + 10.0 } else { 0.0 };
+    let right_pane = if pane == 0 && (ui.get_split() >= 0 || ui.get_has_panel()) { sizes[1].0 + 10.0 } else { 0.0 };
     (size.width - edge - right_side - right_pane - sizes[pane].0, size.height - edge - sizes[pane].1)
 }
 

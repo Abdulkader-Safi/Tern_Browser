@@ -125,6 +125,48 @@
         }
     });
 
+    // The side panel is a page of its own in Tern, so Chromium calls it a tab. Chrome gives a
+    // side panel no tab, and some extensions only answer their panel when it has none.
+    // ponytail: a panel is known by its address, so a tab showing that same page passes too.
+    const runtime = chrome.runtime, sidePanel = chrome.sidePanel;
+    const panels = new Set([runtime.getManifest?.().side_panel?.default_path]);
+    if (sidePanel?.setOptions) {
+        const setOptions = sidePanel.setOptions.bind(sidePanel);
+        sidePanel.setOptions = (options, ...rest) => (options?.path && panels.add(options.path), setOptions(options, ...rest));
+    }
+    const isPanel = url => {
+        try {
+            const at = new URL(url);
+            return at.origin == location.origin && [...panels].some(p => p && new URL(p, location.origin).pathname == at.pathname);
+        } catch {
+            return false;
+        }
+    };
+    const untab = sender => {
+        if (sender?.tab && isPanel(sender.url)) delete sender.tab;
+        return sender;
+    };
+    for (const [event, fix] of [[runtime.onMessage, f => (m, sender, reply) => f(m, untab(sender), reply)],
+                                [runtime.onConnect, f => port => (untab(port.sender), f(port))]]) {
+        if (!event) continue;
+        const wrapped = new WeakMap(), add = event.addListener.bind(event), remove = event.removeListener.bind(event), has = event.hasListener.bind(event);
+        event.addListener = f => {
+            if (!wrapped.has(f)) wrapped.set(f, fix(f));
+            add(wrapped.get(f));
+        };
+        event.removeListener = f => remove(wrapped.get(f) ?? f);
+        event.hasListener = f => has(wrapped.get(f) ?? f);
+    }
+    if (runtime.getContexts) {
+        const getContexts = runtime.getContexts.bind(runtime);
+        runtime.getContexts = both(async (filter = {}) => {
+            const types = filter.contextTypes;
+            const all = await getContexts({...filter, contextTypes: types && [...new Set([...types, 'TAB'])]});
+            return all.map(c => c.contextType == 'TAB' && isPanel(c.documentUrl) ? {...c, contextType: 'SIDE_PANEL', tabId: -1} : c)
+                .filter(c => !types || types.includes(c.contextType));
+        });
+    }
+
     // What only Tern can do. It checks if the extension may. See `Ask` in src/extensions.rs.
     const waiting = new Map();
     let count = 0;

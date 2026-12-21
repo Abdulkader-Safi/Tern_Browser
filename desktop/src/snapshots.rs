@@ -62,7 +62,7 @@ fn run_step(window: &AppWindow, step: &str, dir: &std::path::Path) -> u64 {
         "print" => {
             let tab = ui.get_current();
             let titles: Vec<_> = ui.get_tabs().iter().map(|t| t.title.to_string()).collect();
-            println!("{rest}: title={:?} url={:?} blocked={} loading={} error={:?} insecure={} tabs={titles:?} split={}", tab.title, tab.url, tab.blocked, tab.loading, tab.error, tab.insecure, ui.get_split());
+            println!("{rest}: title={:?} url={:?} blocked={} loading={} error={:?} insecure={} tabs={titles:?} split={} panel={:?}", tab.title, tab.url, tab.blocked, tab.loading, tab.error, tab.insecure, ui.get_split(), ui.get_has_panel().then(|| ui.get_panel().title));
             println!("{rest}: extensions={:?} popup={}x{} {:?}", ui.get_extensions().iter().map(|e| (e.name, e.picture.size().width)).collect::<Vec<_>>(), ui.get_extension_width(), ui.get_extension_height(), ui.get_overlay());
             println!("{rest}: sidebar={:?} {} downloads={:?}", ui.get_sidebar(), ui.get_sidebar_width(), ui.get_downloads().iter().map(|d| (d.name, d.status)).collect::<Vec<_>>());
         }
