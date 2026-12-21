@@ -9,6 +9,11 @@
     const CURRENT = chrome.windows?.WINDOW_ID_CURRENT ?? -2;
     const get = tabs.get.bind(tabs);
     let active = 0, ids = [], known = null;
+    // Tab groups, which Chromium cannot make for tabs in no window. Kept here.
+    // ponytail: each part of the extension has its own copy, and the worker is the one that
+    // makes groups. Share them through Tern if a page of an extension needs them too.
+    const NONE = -1, groups = new Map(), member = new Map();
+    let lastGroup = 0;
 
     const both = make => (...all) => {
         const done = typeof all.at(-1) == 'function' ? all.pop() : null;
@@ -18,7 +23,7 @@
     };
     const ours = tab => {
         const index = ids.indexOf(tab.id);
-        return index < 0 ? tab : {...tab, index, windowId: WINDOW, active: tab.id == active, highlighted: tab.id == active, selected: tab.id == active};
+        return index < 0 ? tab : {...tab, index, windowId: WINDOW, active: tab.id == active, highlighted: tab.id == active, selected: tab.id == active, groupId: member.get(tab.id) ?? NONE};
     };
     const fits = (url, pattern) => {
         let at = 0;
@@ -32,7 +37,7 @@
     const find = async (want = {}) => (await Promise.all(ids.map(id => get(id).catch(() => null))))
         .filter(Boolean)
         .map(ours)
-        .filter(tab => ['active', 'highlighted', 'status', 'audible', 'pinned', 'index'].every(k => want[k] === undefined || want[k] === tab[k]))
+        .filter(tab => ['active', 'highlighted', 'status', 'audible', 'pinned', 'index', 'groupId'].every(k => want[k] === undefined || want[k] === tab[k]))
         .filter(() => want.windowId === undefined || [WINDOW, CURRENT].includes(want.windowId))
         .filter(tab => !want.url || [want.url].flat().some(p => fits(tab.url || '', p)));
     const browser = async (id, want = typeof id == 'object' ? id : {}) => ({
@@ -53,6 +58,72 @@
         for (const name of ['getCurrent', 'getLastFocused', 'get']) chrome.windows[name] = both(browser);
         chrome.windows.getAll = both(async want => [await browser(want)]);
     }
+
+    const event = () => {
+        const all = new Set();
+        return {addListener: f => all.add(f), removeListener: f => all.delete(f), hasListener: f => all.has(f), hasListeners: () => all.size > 0, dispatch: (...a) => all.forEach(f => f(...a))};
+    };
+    const COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
+    const tabGroups = globalThis.chrome.tabGroups || (chrome.tabGroups = {});
+    Object.assign(tabGroups, {
+        TAB_GROUP_ID_NONE: NONE,
+        Color: Object.fromEntries(COLORS.map(c => [c.toUpperCase(), c])),
+        onCreated: event(), onUpdated: event(), onRemoved: event(), onMoved: event(),
+    });
+    const group = id => {
+        const found = groups.get(id);
+        if (!found) throw new Error(`No group with id: ${id}.`);
+        return {...found};
+    };
+    const tell = async id => {
+        const tab = await get(id).then(ours).catch(() => null);
+        if (tab) tabs.onUpdated.dispatch(id, {groupId: tab.groupId}, tab);
+    };
+    const leave = id => {
+        const was = member.get(id);
+        member.delete(id);
+        if (was !== undefined && ![...member.values()].includes(was)) {
+            const gone = groups.get(was);
+            groups.delete(was);
+            tabGroups.onRemoved.dispatch(gone);
+        }
+        return was;
+    };
+    tabGroups.get = both(async id => group(id));
+    tabGroups.query = both(async (want = {}) => [...groups.values()].filter(g => Object.keys(want).every(k => k == 'windowId' ? [WINDOW, CURRENT].includes(want[k]) : g[k] === want[k])).map(g => ({...g})));
+    tabGroups.update = both(async (id, change = {}) => {
+        group(id);
+        Object.assign(groups.get(id), Object.fromEntries(Object.entries(change).filter(([k]) => ['title', 'color', 'collapsed'].includes(k))));
+        tabGroups.onUpdated.dispatch(group(id));
+        return group(id);
+    });
+    tabGroups.move = both(async id => group(id));
+    tabs.group = both(async ({tabIds, groupId} = {}) => {
+        const list = [tabIds].flat();
+        for (const id of list) {
+            if (!ids.includes(id)) throw new Error(`No tab with id: ${id}.`);
+        }
+        let id = groupId;
+        if (id === undefined) {
+            id = ++lastGroup;
+            groups.set(id, {id, title: '', color: COLORS[(id - 1) % COLORS.length], collapsed: false, windowId: WINDOW});
+            tabGroups.onCreated.dispatch(group(id));
+        }
+        group(id);
+        for (const tab of list) {
+            if (member.get(tab) !== id) {
+                leave(tab);
+                member.set(tab, id);
+                await tell(tab);
+            }
+        }
+        return id;
+    });
+    tabs.ungroup = both(async tabIds => {
+        for (const tab of [tabIds].flat()) {
+            if (leave(tab) !== undefined) await tell(tab);
+        }
+    });
 
     // What only Tern can do. It checks if the extension may. See `Ask` in src/extensions.rs.
     const waiting = new Map();
@@ -98,7 +169,10 @@
         known = now;
         if (!old) return;
         for (const id of old.keys()) {
-            if (!now.has(id)) tabs.onRemoved.dispatch(id, {windowId: WINDOW, isWindowClosing: false});
+            if (!now.has(id)) {
+                leave(id);
+                tabs.onRemoved.dispatch(id, {windowId: WINDOW, isWindowClosing: false});
+            }
         }
         for (const [id, tab] of now) {
             const last = old.get(id);
