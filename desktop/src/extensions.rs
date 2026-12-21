@@ -87,6 +87,8 @@ struct Helper {
     /// Which number Chromium gave which target.
     targets: Vec<(i64, String)>,
     groups: Vec<Group>,
+    /// Extensions with the `tabGroups` permission, the only ones that learn what groups are called.
+    readers: Vec<String>,
     target: String,
     /// What was last given to `tabs_changed`.
     tabs: String,
@@ -240,9 +242,9 @@ pub fn numbers(folder: usize) -> Vec<i64> {
     HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(|h| h.numbers.clone())).filter(|n| !n.is_empty()).unwrap_or(vec![0])
 }
 
-/// What the extensions of this folder know about its tabs, for `tabs_script`.
-pub fn tabs(folder: usize) -> serde_json::Value {
-    HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(Helper::state)).unwrap_or_else(|| serde_json::json!({"numbers": [0]}))
+/// What extension `id` knows about the tabs of this folder, for `tabs_script`.
+pub fn tabs(folder: usize, id: &str) -> serde_json::Value {
+    HELPERS.with_borrow(|all| all.iter().find(|h| h.folder == folder).map(|h| h.state(id))).unwrap_or_else(|| serde_json::json!({"numbers": [0]}))
 }
 
 /// Chromium finds our tabs by number, but leaves them out of every list, because they are
@@ -298,14 +300,16 @@ impl Helper {
 
     fn tell_numbers(&self, part: &Part) {
         if !part.session.is_empty() && part.id != BRIDGE {
-            self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.state())}));
+            self.tell(Some(&part.session), 0, "Runtime.evaluate", serde_json::json!({"expression": tabs_script(&self.state(&part.id))}));
         }
     }
 
     /// The numbers, the one on screen first, and the groups with the numbers of their tabs.
-    fn state(&self) -> serde_json::Value {
+    /// As in Chrome, extension `id` sees only which tabs are together, unless it may read groups.
+    fn state(&self, id: &str) -> serde_json::Value {
         let number = |target: &String| self.targets.iter().find(|(_, t)| t == target).map(|(n, _)| *n);
-        let groups: Vec<_> = self.groups.iter().map(|g| serde_json::json!({"id": g.id, "title": g.title, "color": g.color, "collapsed": g.collapsed})).collect();
+        let reads = self.readers.iter().any(|r| r == id);
+        let groups: Vec<_> = self.groups.iter().map(|g| if reads { serde_json::json!({"id": g.id, "title": g.title, "color": g.color, "collapsed": g.collapsed}) } else { serde_json::json!({"id": g.id}) }).collect();
         let member: Vec<_> = self.groups.iter().flat_map(|g| g.targets.iter().filter_map(number).map(|n| serde_json::json!([n, g.id]))).collect();
         serde_json::json!({"numbers": self.numbers, "groups": groups, "member": member})
     }
@@ -340,7 +344,7 @@ impl Helper {
                 // A page may still be blank, and can be loaded again.
                 if params["targetInfo"]["type"] == "page" {
                     self.tell(Some(&self.parts[at].session), 0, "Page.enable", serde_json::json!({}));
-                    self.tell(Some(&self.parts[at].session), 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": tabs_script(&self.state())}));
+                    self.tell(Some(&self.parts[at].session), 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": tabs_script(&self.state(&self.parts[at].id))}));
                 }
                 self.tell_numbers(&self.parts[at]);
                 if self.parts[at].id == BRIDGE {
@@ -660,7 +664,15 @@ wrap_display_handler! {
                 return 1;
             }
             let Some(list) = message.strip_prefix(LIST) else { return 0 };
-            send(Event::Extensions(self.folder, read_list(list)));
+            let list = read_list(list);
+            let readers: Vec<String> = list.iter().filter(|e| e.may("tabGroups")).map(|e| e.id.clone()).collect();
+            HELPERS.with_borrow_mut(|all| {
+                for helper in all.iter_mut().filter(|h| h.folder == self.folder && h.readers != readers) {
+                    helper.readers = readers.clone();
+                    helper.parts.iter().for_each(|p| helper.tell_numbers(p));
+                }
+            });
+            send(Event::Extensions(self.folder, list));
             1
         }
     }

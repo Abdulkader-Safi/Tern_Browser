@@ -936,7 +936,7 @@ impl State {
             Step::Extension if press.tab.url.starts_with(&home) => {
                 // This makes sure we hear about the worker.
                 engine::evaluate(tab, &browser, 0, "0");
-                let source = extensions::tabs_script(&extensions::tabs(folder));
+                let source = extensions::tabs_script(&extensions::tabs(folder, &press.id));
                 engine::tell(&browser, None, 0, "Page.enable", serde_json::json!({}));
                 engine::tell(&browser, None, 0, "Page.addScriptToEvaluateOnNewDocument", serde_json::json!({"source": source}));
                 if let Goal::Panel(url) = press.goal.clone() {
@@ -3278,7 +3278,7 @@ fn handle(w: &AppWindow, s: &mut State, event: Event) {
             let folder = s.source().folder;
             let Some(press) = s.press.as_mut().filter(|p| p.tab.id == tab && p.worker.is_empty()) else { return };
             if let Some(browser) = &press.tab.browser {
-                let params = serde_json::json!({"expression": extensions::tabs_script(&extensions::tabs(folder))});
+                let params = serde_json::json!({"expression": extensions::tabs_script(&extensions::tabs(folder, &press.id))});
                 engine::tell(browser, Some(&session), 0, "Runtime.evaluate", params);
             }
             press.worker = session;

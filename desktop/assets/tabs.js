@@ -62,7 +62,8 @@
         return {addListener: f => all.add(f), removeListener: f => all.delete(f), hasListener: f => all.has(f), hasListeners: () => all.size > 0, dispatch: (...a) => all.forEach(f => f(...a))};
     };
     const COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
-    const tabGroups = globalThis.chrome.tabGroups || (chrome.tabGroups = {});
+    // Chromium has it for extensions with the tabGroups permission. The others only get `groupId`.
+    const tabGroups = globalThis.chrome.tabGroups || {};
     // Chromium's own events if it has them, since a worker may listen before this runs.
     Object.assign(tabGroups, {
         TAB_GROUP_ID_NONE: NONE,
