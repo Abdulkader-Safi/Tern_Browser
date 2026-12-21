@@ -11,7 +11,7 @@ const WORKING: &[&str] = &[
     "theme", "accent", "tab-layout", "sidebar-side", "compact", "full-address", "zoom", "font-size",
     "archive-after", "keep-media", "new-tab-position", "after-close", "space-cookies",
     "search-engine", "result-tabs", "result-history", "result-bookmarks", "result-actions", "result-calculator",
-    "shield-level", "block-ads", "block-fingerprint", "block-banners", "strip-tracking", "third-party-cookies",
+    "shield-level", "block-trackers", "block-ads", "block-fingerprint", "block-banners", "strip-tracking", "third-party-cookies",
     "clear-on-quit", "clear-data", "https-only", "secure-dns", "gpc",
     "download-folder", "download-ask", "download-panel",
     "perm-location", "perm-camera", "perm-microphone", "perm-notifications", "perm-clipboard", "perm-downloads",

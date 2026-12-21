@@ -111,7 +111,8 @@ export global Settings {
                 { kind: RowKind.segmented, key: "shield-level", title: "Shield level", desc: "Standard blocks trackers and ads without breaking sites. Strict also blocks third-party scripts and may break some pages.", options: ["Standard", "Strict", "Off"] },
             ] },
             { title: "WHAT SHIELD BLOCKS", rows: [
-                { kind: RowKind.toggle, key: "block-ads", title: "Trackers and ads", index: 1 },
+                { kind: RowKind.toggle, key: "block-trackers", title: "Trackers", desc: "Scripts and pixels that follow you from site to site. Uses the EasyPrivacy list.", index: 1 },
+                { kind: RowKind.toggle, key: "block-ads", title: "Ads", desc: "Uses the EasyList list. You can let ads through on one site from the Shield button.", index: 1 },
                 { kind: RowKind.toggle, key: "block-fingerprint", title: "Fingerprinting scripts", desc: "Scripts that identify your device without cookies.", index: 1 },
                 { kind: RowKind.toggle, key: "block-banners", title: "Cookie banners", desc: "Tern hides the banner without accepting anything.", index: 1 },
                 { kind: RowKind.toggle, key: "block-miners", title: "Cryptominers", index: 1 },

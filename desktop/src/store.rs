@@ -88,6 +88,9 @@ pub struct Store {
     pub archive: Vec<Page>,
     pub downloads: Vec<SavedDownload>,
     pub paused_hosts: BTreeSet<String>,
+    /// Sites where Shield lets trackers, or ads, through.
+    pub trackers_allowed: BTreeSet<String>,
+    pub ads_allowed: BTreeSet<String>,
     /// Requests blocked per day, counted in days since 1970.
     pub blocked: BTreeMap<u64, u32>,
     pub sidebar_width: f32,

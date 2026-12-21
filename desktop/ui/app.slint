@@ -14,10 +14,8 @@ export * from "settings-data.slint";
 
 export component AppWindow inherits Window {
     in property <[Choice]> browsers;
+    in property <bool> block-trackers;
     in property <bool> block-ads;
-    in property <bool> block-fingerprint;
-    in property <bool> block-banners;
-    in property <bool> upgrade-https;
     in property <[string]> permissions;
     private property <bool> vertical: !Browser.horizontal-tabs && Browser.sidebar != SidebarMode.hidden && !Browser.fullscreen;
     private property <length> content-x: content.absolute-position.x;
@@ -98,10 +96,8 @@ export component AppWindow inherits Window {
         if Browser.overlay == Overlay.shield: ShieldPanel {
             x: min(root.content-x + 111px, root.width - self.width - 12px);
             y: content.absolute-position.y + 50px;
+            block-trackers: root.block-trackers;
             block-ads: root.block-ads;
-            block-fingerprint: root.block-fingerprint;
-            block-banners: root.block-banners;
-            upgrade-https: root.upgrade-https;
             permissions: root.permissions;
         }
         if Browser.overlay == Overlay.downloads: DownloadsPanel {

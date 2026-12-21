@@ -638,6 +638,7 @@ impl State {
         *shield::CONFIG.write().unwrap() = Some(shield::Config {
             off: level == 2,
             strict: level == 1,
+            trackers: self.on("block-trackers"),
             ads: self.on("block-ads"),
             fingerprint: self.on("block-fingerprint"),
             banners: self.on("block-banners"),
@@ -645,6 +646,8 @@ impl State {
             https_only: self.on("https-only"),
             gpc: self.on("gpc"),
             paused_hosts: self.store.paused_hosts.iter().cloned().collect(),
+            trackers_allowed: self.store.trackers_allowed.iter().cloned().collect(),
+            ads_allowed: self.store.ads_allowed.iter().cloned().collect(),
             insecure_hosts: self.insecure_hosts.clone(),
         });
     }
@@ -1456,10 +1459,9 @@ impl App {
         s.tell_extensions(current);
         let [trackers, ads, fingerprint, banners] = s.tab(current).map_or([0; 4], |t| t.blocked);
         ui.set_counts(ShieldCounts { trackers, ads, fingerprint, banners });
-        window.set_block_ads(s.on("block-ads"));
-        window.set_block_fingerprint(s.on("block-fingerprint"));
-        window.set_block_banners(s.on("block-banners"));
-        window.set_upgrade_https(s.on("https-only"));
+        let host = s.tab(current).map(|t| shield::host_of(&t.url)).unwrap_or_default();
+        window.set_block_trackers(s.on("block-trackers") && !s.store.trackers_allowed.contains(&host));
+        window.set_block_ads(s.on("block-ads") && !s.store.ads_allowed.contains(&host));
 
         let downloads = s.downloads.iter().rev().map(|d| Download {
             id: d.id,
@@ -1638,10 +1640,6 @@ impl App {
         on!(on_toggle_bookmark, |app| app.command("bookmark"));
         on!(on_toggle_split, |app| app.command("split"));
         on!(on_toggle_shield, |app| app.command("toggle-shield"));
-        on!(on_set_shield_option, |app, key| {
-            let on = app.with(|_, s| s.on(&key));
-            app.set_setting(&key, !on as i32);
-        });
         on!(on_open_archive, |app| {
             app.open_list(1);
         });
@@ -2095,6 +2093,50 @@ impl App {
                     s.apply_shield();
                     s.reload(id, false);
                 });
+            }
+            // Per site. A switch that is off in settings turns it on everywhere first.
+            "site-trackers" | "site-ads" => {
+                let key = if name == "site-ads" { "block-ads" } else { "block-trackers" };
+                let off = self.with(|_, s| !s.on(key));
+                if off {
+                    self.set_setting(key, 1);
+                }
+                self.change(|_, s| {
+                    let Some(host) = s.tab(id).map(|t| shield::host_of(&t.url)).filter(|h| !h.is_empty()) else { return };
+                    let allowed = if key == "block-ads" { &mut s.store.ads_allowed } else { &mut s.store.trackers_allowed };
+                    if !allowed.remove(&host) && !off {
+                        allowed.insert(host);
+                    }
+                    s.dirty = true;
+                    s.apply_shield();
+                    s.reload(id, false);
+                });
+            }
+            "clear-site-cookies" | "clear-site-cache" => {
+                let done = self.with(|_, s| {
+                    let url = s.tab(id).map(|t| t.url.clone()).filter(|u| shield::is_web(u))?;
+                    let host = shield::host_of(&url);
+                    if name == "clear-site-cookies" {
+                        engine::delete_cookies_of(s.source().context.as_ref()?, &host);
+                    } else {
+                        // ponytail: Chromium empties its file cache only for every site at once.
+                        // This takes the site's own caches, and the reload skips the file cache.
+                        let browser = s.tab(id)?.browser.clone()?;
+                        for scheme in ["https", "http"] {
+                            for at in [host.clone(), format!("www.{host}")] {
+                                let params = serde_json::json!({"origin": format!("{scheme}://{at}"), "storageTypes": "cache_storage,service_workers,shader_cache"});
+                                engine::tell(&browser, None, 0, "Storage.clearDataForOrigin", params);
+                            }
+                        }
+                    }
+                    s.reload(id, true);
+                    Some(host)
+                });
+                self.sync();
+                if let Some(host) = done {
+                    let what = if name == "clear-site-cookies" { "Cookies" } else { "Cache" };
+                    self.notice(&format!("{what} cleared for {host}"));
+                }
             }
             "allow-insecure" => self.change(|_, s| {
                 let Some(url) = s.tab(id).map(|t| t.url.clone()) else { return };
@@ -2613,6 +2655,8 @@ impl App {
                     }
                     s.closed.clear();
                     s.store.paused_hosts.clear();
+                    s.store.trackers_allowed.clear();
+                    s.store.ads_allowed.clear();
                     s.insecure_hosts.clear();
                     s.apply_shield();
                     // Again, now that no bookmark, pin or tab needs them.

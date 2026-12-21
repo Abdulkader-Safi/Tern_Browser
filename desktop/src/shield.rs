@@ -26,6 +26,7 @@ pub enum Kind {
 pub struct Config {
     pub off: bool,
     pub strict: bool,
+    pub trackers: bool,
     pub ads: bool,
     pub fingerprint: bool,
     pub banners: bool,
@@ -33,6 +34,9 @@ pub struct Config {
     pub https_only: bool,
     pub gpc: bool,
     pub paused_hosts: HashSet<String>,
+    /// Sites where the person let trackers, or ads, through.
+    pub trackers_allowed: HashSet<String>,
+    pub ads_allowed: HashSet<String>,
     /// Sites opened without encryption on purpose. Forgotten when Tern quits.
     pub insecure_hosts: HashSet<String>,
 }
@@ -137,9 +141,11 @@ fn under(host: &str, domain: &str) -> bool {
 pub fn check(page: &str, url: &str, resource: &str, method: &str) -> Option<Kind> {
     let config = CONFIG.read().unwrap();
     let config = config.as_ref()?;
-    if config.off || config.paused_hosts.contains(&host_of(page)) {
+    let host = host_of(page);
+    if config.off || config.paused_hosts.contains(&host) {
         return None;
     }
+    let (trackers, ads) = (config.trackers && !config.trackers_allowed.contains(&host), config.ads && !config.ads_allowed.contains(&host));
     if config.fingerprint && FINGERPRINTERS.iter().any(|d| under(&host_of(url), d)) {
         return Some(Kind::Fingerprint);
     }
@@ -147,10 +153,10 @@ pub fn check(page: &str, url: &str, resource: &str, method: &str) -> Option<Kind
     let lists = LISTS.read().unwrap();
     let lists = lists.as_ref()?;
     let hit = |engine: &Engine| engine.check_network_request(&request).should_block();
-    if config.ads && hit(&lists.trackers) {
+    if trackers && hit(&lists.trackers) {
         return Some(Kind::Tracker);
     }
-    if config.ads && hit(&lists.ads) {
+    if ads && hit(&lists.ads) {
         return Some(Kind::Ad);
     }
     if config.banners && hit(&lists.banners) {
@@ -170,7 +176,8 @@ pub fn hiding_script(page: &str) -> Option<String> {
     let lists = lists.as_ref()?;
     let [ads, banners] = &lists.everywhere;
     let mut hide: Vec<String> = Vec::new();
-    for (on, engine, everywhere) in [(config.ads, &lists.ads, ads), (config.banners, &lists.banners, banners)] {
+    let ads_here = config.ads && !config.ads_allowed.contains(&host_of(page));
+    for (on, engine, everywhere) in [(ads_here, &lists.ads, ads), (config.banners, &lists.banners, banners)] {
         if on {
             let here = engine.url_cosmetic_resources(page);
             if !here.generichide {
@@ -246,7 +253,7 @@ mod tests {
     fn blocks_and_cleans() {
         install([STARTER_TRACKERS.into(), STARTER_ADS.into(), format!("{STARTER_BANNERS}example.com###cookie-wall\n##.cookie-notice\n##.modal\nexample.com#@#.modal\n@@||quiet.com^$generichide\n")]);
         let set = |change: fn(&mut Config)| {
-            let mut config = Config { ads: true, fingerprint: true, banners: true, strip_tracking: true, https_only: true, ..Default::default() };
+            let mut config = Config { trackers: true, ads: true, fingerprint: true, banners: true, strip_tracking: true, https_only: true, ..Default::default() };
             change(&mut config);
             *CONFIG.write().unwrap() = Some(config);
         };
@@ -281,6 +288,12 @@ mod tests {
         assert_eq!(clean("http://localhost:3000/"), None);
         assert_eq!(clean("http://192.168.1.1/"), None);
 
+        set(|c| _ = c.ads_allowed.insert("example.com".into()));
+        assert_eq!(check(page, "https://securepubads.g.doubleclick.net/tag.js", "script", "GET"), None);
+        assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), Some(Kind::Tracker));
+        set(|c| _ = c.trackers_allowed.insert("example.com".into()));
+        assert_eq!(check(page, "https://www.google-analytics.com/g/collect", "xhr", "GET"), None);
+        assert_eq!(check(page, "https://securepubads.g.doubleclick.net/tag.js", "script", "GET"), Some(Kind::Ad));
         set(|c| c.strict = true);
         assert_eq!(check(page, "https://cdn.other.net/app.js", "script", "GET"), Some(Kind::Tracker));
         assert_eq!(check(page, "https://static.example.com/app.js", "script", "GET"), None);

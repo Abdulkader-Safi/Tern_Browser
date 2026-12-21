@@ -210,13 +210,13 @@ component Stat inherits VerticalLayout {
     }
 }
 
-component SwitchRow inherits HorizontalLayout {
+component SiteRow inherits HorizontalLayout {
     in property <string> text;
-    in property <string> key;
+    in property <string> command;
     in property <bool> on;
     spacing: 8px;
     Label { text: root.text; horizontal-stretch: 1; }
-    Toggle { on: root.on; label: root.text; toggled => { Browser.set-shield-option(root.key); } }
+    Toggle { on: root.on; label: root.text; toggled => { Browser.command(root.command); } }
 }
 
 component PermissionRow inherits Rectangle {
@@ -234,10 +234,8 @@ component PermissionRow inherits Rectangle {
 }
 
 export component ShieldPanel inherits Panel {
+    in property <bool> block-trackers;
     in property <bool> block-ads;
-    in property <bool> block-fingerprint;
-    in property <bool> block-banners;
-    in property <bool> upgrade-https;
     in property <[string]> permissions;
     private property <bool> on: !Browser.current.shield-paused;
     width: 372px;
@@ -290,10 +288,15 @@ export component ShieldPanel inherits Panel {
             padding-left: 18px;
             padding-right: 18px;
             spacing: 12px;
-            SwitchRow { text: "Block trackers and ads"; key: "block-ads"; on: root.block-ads; }
-            SwitchRow { text: "Block fingerprinting"; key: "block-fingerprint"; on: root.block-fingerprint; }
-            SwitchRow { text: "Hide cookie banners"; key: "block-banners"; on: root.block-banners; }
-            SwitchRow { text: "Upgrade to HTTPS"; key: "https-only"; on: root.upgrade-https; }
+            Eyebrow { text: "ON THIS SITE"; }
+            SiteRow { text: "Block trackers"; command: "site-trackers"; on: root.block-trackers; }
+            SiteRow { text: "Block ads"; command: "site-ads"; on: root.block-ads; }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                LinkText { text: "Clear cache"; clicked => { Browser.command("clear-site-cache"); } }
+                LinkText { text: "Clear cookies"; clicked => { Browser.command("clear-site-cookies"); } }
+            }
         }
         Divider { }
         VerticalLayout {

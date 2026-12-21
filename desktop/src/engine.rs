@@ -312,6 +312,30 @@ pub fn create_context(profile: &Path, space: usize) -> Option<RequestContext> {
     request_context_create_context(Some(&settings), Some(&mut ContextHandler::new(space)))
 }
 
+/// Deletes the cookies of `site` and of every address under it.
+pub fn delete_cookies_of(context: &RequestContext, site: &str) {
+    if let Some(all) = context.cookie_manager(None) {
+        all.visit_all_cookies(Some(&mut SiteCookies::new(site.into())));
+    }
+}
+
+wrap_cookie_visitor! {
+    struct SiteCookies {
+        site: String,
+    }
+
+    impl CookieVisitor {
+        fn visit(&self, cookie: Option<&Cookie>, _count: c_int, _total: c_int, delete: Option<&mut c_int>) -> c_int {
+            let domain = cookie.map(|c| c.domain.to_string()).unwrap_or_default();
+            let domain = domain.trim_start_matches('.');
+            if let Some(delete) = delete && (domain == self.site || domain.ends_with(&format!(".{}", self.site))) {
+                *delete = 1;
+            }
+            1
+        }
+    }
+}
+
 wrap_request_context_handler! {
     struct ContextHandler {
         space: usize,
